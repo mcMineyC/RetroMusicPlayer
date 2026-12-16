@@ -113,7 +113,8 @@ class CrossFadePlayer(context: Context) : AudioManagerPlayback(context),
     }
 
     override fun seek(whereto: Int, force: Boolean): Int {
-        if (force) {
+        // The next player is stopped below, so the fade must not keep driving its volume.
+        if (force || isCrossFading) {
             endFade()
         }
         getNextPlayer()?.stop()
@@ -294,6 +295,9 @@ class CrossFadePlayer(context: Context) : AudioManagerPlayback(context),
     }
 
     override fun onError(mp: MediaPlayer?, what: Int, extra: Int): Boolean {
+        // The fade animator holds the old players; stop it before they are released.
+        cancelFade()
+        isCrossFading = false
         mIsInitialized = false
         mp?.release()
         replayGains.clear()

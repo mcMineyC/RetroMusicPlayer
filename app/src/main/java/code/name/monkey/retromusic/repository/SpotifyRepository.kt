@@ -330,7 +330,7 @@ class SpotifyRepository(
     companion object {
         private val LISTED_KINDS = setOf("collection", "playlist", "album")
         private const val TAG = "SpotifyRepository"
-        private const val SEARCH_LIMIT = 30L
+        private const val SEARCH_LIMIT = 20L // per section (tracks, albums, artists, ...)
         private const val REMOTE_CACHE_SIZE = 20
 
         fun toSong(

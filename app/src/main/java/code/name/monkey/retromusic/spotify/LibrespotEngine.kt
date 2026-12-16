@@ -306,6 +306,40 @@ class LibrespotEngine(private val context: Context) {
         ensureStarted()
     }
 
+    /** FIFO librespot writes PCM to instead of the speaker (Sendspin output), or null. */
+    @Volatile
+    var pcmPipePath: String? = null
+        private set
+
+    /** Set while an output switch restarts librespot; calls wait for it (see [call]). */
+    @Volatile
+    private var pendingOutputSwitch: CompletableDeferred<Unit>? = null
+
+    /**
+     * Switches librespot's audio output between the device speaker (null) and a FIFO at [path]
+     * whose read end is already open. Takes effect through a restart of the running instance.
+     * Calls made from now until the restart is done wait for it, so a `playUri` issued right
+     * after a playback switch isn't sent to the instance being stopped. Runs [after] once done.
+     */
+    fun switchPcmPipe(path: String?, after: suspend () -> Unit = {}) {
+        if (pcmPipePath == path) {
+            scope.launch { after() }
+            return
+        }
+        pcmPipePath = path
+        val gate = CompletableDeferred<Unit>()
+        pendingOutputSwitch = gate
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (isRunning) restart()
+            } finally {
+                if (pendingOutputSwitch === gate) pendingOutputSwitch = null
+                gate.complete(Unit)
+                after()
+            }
+        }
+    }
+
     /**
      * Turns saving played tracks on or off. Persists the choice (read again at start) and applies
      * it to the running instance; it affects tracks that start loading after this call.
@@ -589,6 +623,7 @@ class LibrespotEngine(private val context: Context) {
 
     /** Runs [block] against the running instance on IO, returning null if not running or on error. */
     suspend fun <T> call(block: (Librespot) -> T): T? = withContext(Dispatchers.IO) {
+        pendingOutputSwitch?.await()
         val instance = librespot ?: ensureStarted() ?: return@withContext null
         try {
             block(instance)
@@ -793,7 +828,15 @@ class LibrespotEngine(private val context: Context) {
             put("device_id", deviceId)
             put("device_name", prefs.getString(SPOTIFY_DEVICE_NAME, null)?.ifBlank { null } ?: DEFAULT_DEVICE_NAME)
             put("device_type", "smartphone")
-            put("audio_backend", "oto")
+            val pipe = pcmPipePath
+            if (pipe != null) {
+                // Sendspin output: raw 44.1 kHz stereo s16le into a FIFO Retro reads.
+                put("audio_backend", "pipe")
+                put("audio_output_pipe", pipe)
+                put("audio_output_pipe_format", "s16le")
+            } else {
+                put("audio_backend", "oto")
+            }
             put("bitrate", prefs.getString(SPOTIFY_BITRATE, "160")?.toIntOrNull() ?: 160)
             put("volume_steps", 100)
             put("initial_volume", 100)

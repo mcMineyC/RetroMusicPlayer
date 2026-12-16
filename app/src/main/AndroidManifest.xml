@@ -25,6 +25,13 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Sendspin: mDNS discovery of clients on the local network. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Sendspin: scanning a speaker's pairing QR code. Optional; codes can be typed too. -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
     <uses-permission android:name="android.permission.BROADCAST_STICKY" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -225,6 +232,22 @@
             android:name=".spotify.SpotifyConnectRouteProviderService"
             android:exported="true"
             android:label="@string/spotify_connect_route">
+            <intent-filter>
+                <action android:name="android.media.MediaRoute2ProviderService" />
+            </intent-filter>
+        </service>
+
+        <!-- Sendspin pairing QR scanner (zxing-android-embedded), in any orientation. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="screenOrientation" />
+
+        <!-- Sendspin clients as media routes; same MediaRouter2-only binding as above. -->
+        <service
+            android:name=".sendspin.SendspinRouteProviderService"
+            android:exported="true"
+            android:label="@string/sendspin">
             <intent-filter>
                 <action android:name="android.media.MediaRoute2ProviderService" />
             </intent-filter>

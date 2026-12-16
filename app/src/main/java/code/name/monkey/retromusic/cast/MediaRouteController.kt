@@ -6,6 +6,7 @@ import androidx.mediarouter.media.MediaControlIntent
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import androidx.mediarouter.media.MediaRouterParams
+import code.name.monkey.retromusic.sendspin.SendspinRouteProvider
 import code.name.monkey.retromusic.service.playback.Playback
 import code.name.monkey.retromusic.spotify.SpotifyConnectRouteProvider
 
@@ -66,6 +67,16 @@ class MediaRouteController(
         remoteRoute = null
     }
 
+    /**
+     * Builds a fresh remote playback for the selected route, e.g. after the library source
+     * (local/Spotify) changed and the old remote playback was replaced by a local one.
+     */
+    fun refreshRemotePlayback() {
+        val route = remoteRoute ?: return
+        remoteRoute = null
+        onRouteChosen(route)
+    }
+
     private fun onRouteChosen(route: MediaRouter.RouteInfo) {
         if (route.id == remoteRoute?.id || !isRemote(route)) return
         val playback = remotePlaybackFactory.create(route)
@@ -79,18 +90,23 @@ class MediaRouteController(
     }
 
     private fun isRemote(route: MediaRouter.RouteInfo): Boolean =
-        !route.isDefault && !route.isBluetooth &&
-            route.supportsControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK)
+        !route.isDefault && !route.isBluetooth && (
+            route.supportsControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK) ||
+                route.supportsControlCategory(SendspinRouteProvider.CATEGORY_SENDSPIN)
+            )
 
     companion object {
         /**
          * Routes that can play media remotely; used by the service and the Cast button. Also
          * asks for Spotify Connect devices, which SpotifyConnectRouteProvider publishes (and
-         * handles itself) only in Spotify mode.
+         * handles itself) only in Spotify mode, and for Sendspin clients, which
+         * SendspinRouteProvider publishes in both modes while Sendspin is enabled and which
+         * play through the RemotePlaybackFactory like any remote route.
          */
         val REMOTE_PLAYBACK_SELECTOR: MediaRouteSelector = MediaRouteSelector.Builder()
             .addControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK)
             .addControlCategory(SpotifyConnectRouteProvider.CATEGORY_SPOTIFY_CONNECT)
+            .addControlCategory(SendspinRouteProvider.CATEGORY_SENDSPIN)
             .build()
     }
 }

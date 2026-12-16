@@ -30,6 +30,8 @@ preference_version = "1.2.1"
 appcompat_version = "1.7.1"
 room_version = "2.7.1"
 core_version = "1.16.0"
+bouncycastle = "1.80"
+zxingAndroidEmbedded = "4.3.0"
 
 #plugins
 devTools_ksp_version = "2.1.21-2.0.1"
@@ -109,6 +111,9 @@ androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", versi
 androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", version = "1.8.0" }
 androidx-media = { group = "androidx.media", name = "media", version = "1.7.0" }
 androidx-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version = "1.6.1" }
+# Sendspin Noise handshake: X25519 and ChaCha20-Poly1305 (not in the platform before API 28/33).
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+zxing-android-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingAndroidEmbedded" }
 
 
 

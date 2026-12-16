@@ -11,6 +11,7 @@ Guidance for coding agents working in this repository.
 - There are no product flavors; all app code and resources live in `app/src/main`. Do not add Google Play-only dependencies (Play Services, Cast SDK, Billing, Play Core).
 - Spotify mode lives in `app/src/main/java/code/name/monkey/retromusic/spotify`: `LibrespotEngine` wraps the gomobile `mobilebind.Librespot` from `app/libs/librespot.aar` (source: `embedded-librespot/go-librespot`, `mobilebind/`), `SpotifyRepository` serves cached Spotify tracks as Retro `Song`s (`Song.data` is the `spotify:track:` URI), and librespot owns the play queue while `MusicService` mirrors it.
 - Remote playback uses AndroidX MediaRouter: `cast/MediaRouteController` (owned by `MusicService`) handles the Cast button and the system output switcher, and a `RemotePlaybackFactory` registered in `MainModule.kt` supplies the remote `Playback`.
+- Sendspin output (branch `sendspin`, see `HANDOFF.md`) lives in `sendspin/`: Retro is a Sendspin server, `SendspinRouteProvider` publishes clients as routes, and `SendspinPlaybackFactory` is the `RemotePlaybackFactory`. It is an output target, not a new streaming source.
 
 ## Build And Verification
 

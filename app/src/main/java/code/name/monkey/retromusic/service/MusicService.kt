@@ -1538,6 +1538,8 @@ class MusicService : MediaBrowserServiceCompat(),
         originalPlayingQueue = ArrayList()
         position = -1
         playbackManager.resetLocalPlayback(this)
+        // Still on a remote route (e.g. a Sendspin speaker): rebuild its playback for this mode.
+        mediaRouteController?.refreshRemotePlayback()
         if (toSpotify) {
             startSpotifyBridge()
             notifyChange(QUEUE_CHANGED)

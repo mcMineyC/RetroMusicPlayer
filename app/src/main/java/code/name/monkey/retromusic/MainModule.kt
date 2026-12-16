@@ -20,6 +20,9 @@ import code.name.monkey.retromusic.network.provideLastFmRest
 import code.name.monkey.retromusic.network.provideLastFmRetrofit
 import code.name.monkey.retromusic.network.provideOkHttp
 import code.name.monkey.retromusic.repository.*
+import code.name.monkey.retromusic.sendspin.SendspinManager
+import code.name.monkey.retromusic.sendspin.SendspinPlaybackFactory
+import code.name.monkey.retromusic.sendspin.SendspinStore
 import code.name.monkey.retromusic.spotify.LibrespotEngine
 import code.name.monkey.retromusic.spotify.SpotifySavedTrackIndex
 import code.name.monkey.retromusic.spotify.SpotifyLibrarySync
@@ -90,9 +93,16 @@ private val mainModule = module {
     single {
         androidContext().contentResolver
     }
-    // Replace with your own implementation to play on remote routes.
+    // Remote routes: Sendspin clients; other routes fall back to local playback.
     single<RemotePlaybackFactory> {
-        NoRemotePlaybackFactory
+        SendspinPlaybackFactory(androidContext(), get(), { get<LibrespotEngine>() }, NoRemotePlaybackFactory)
+    }
+    // Sendspin server (Settings > Audio > Sendspin); see sendspin/.
+    single {
+        SendspinStore(androidContext())
+    }
+    single {
+        SendspinManager(androidContext(), get(), get())
     }
     // Spotify mode (go-librespot). One engine per process; see spotify/LibrespotEngine.
     single {

@@ -34,8 +34,16 @@ class AudioFader {
                     val value = animation.animatedValue as Float
                     val inVolume = value * fadeInGain()
                     val outVolume = (1 - value) * fadeOutGain()
-                    fadeInMp.setVolume(inVolume, inVolume)
-                    fadeOutMp.setVolume(outVolume, outVolume)
+                    // Either player can be reset/released (seek, error, stop) while the fade
+                    // is still running; MediaPlayer.setVolume then throws IllegalStateException.
+                    try {
+                        fadeInMp.setVolume(inVolume, inVolume)
+                    } catch (_: IllegalStateException) {
+                    }
+                    try {
+                        fadeOutMp.setVolume(outVolume, outVolume)
+                    } catch (_: IllegalStateException) {
+                    }
                 }
                 doOnEnd {
                     endAction(it)

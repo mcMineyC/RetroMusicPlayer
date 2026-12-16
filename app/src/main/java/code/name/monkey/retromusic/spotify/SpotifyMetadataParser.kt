@@ -109,12 +109,20 @@ object SpotifyMetadataParser {
             val uri = o.optString("spotify_id").ifEmpty { return@mapNotNull null }
             SearchItem(
                 uri = uri,
-                kind = o.optString("kind").lowercase(),
+                // Older bridges' fallback search left kind empty; the URI says it too.
+                kind = o.optString("kind").lowercase().ifEmpty { kindFromUri(uri) },
                 title = o.optString("title"),
                 description = o.optString("description").ifEmpty { null },
                 imageUrl = SpotifyIds.imageUrlFromImageUri(o.optString("image_url").ifEmpty { null }),
             )
         }
+    }
+
+    /** `spotify:track:x` -> `track`; `spotify:user:u:playlist:x` -> `playlist`. */
+    private fun kindFromUri(uri: String): String {
+        val parts = uri.split(':')
+        if (parts.size < 3 || parts[0] != "spotify") return ""
+        return if (parts[1] == "user" && parts.size >= 4) parts[parts.size - 2] else parts[1]
     }
 
     /** `getArtistJSON`: the artist's portrait URL, if any. */

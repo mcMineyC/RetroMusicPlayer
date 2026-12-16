@@ -157,6 +157,8 @@ class PlaybackManager(val context: Context) {
     fun maybeSwitchToCrossFade(crossFadeDuration: Int): Boolean {
         // librespot produces its own audio; crossfade does not apply in Spotify mode.
         if (playback is LibrespotPlayback) return false
+        // Never replace a remote playback (e.g. Sendspin) with an on-device player.
+        if (!isLocalPlayback) return false
         /* Switch to RetroExoPlayer if CrossFade duration is 0 and
                 Playback is not an instance of RetroExoPlayer */
         if (playback !is RetroExoPlayer && crossFadeDuration == 0) {

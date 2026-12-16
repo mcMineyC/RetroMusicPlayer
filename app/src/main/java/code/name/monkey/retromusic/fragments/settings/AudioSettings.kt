@@ -20,11 +20,13 @@ import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.media.audiofx.AudioEffect
 import android.os.Bundle
 import androidx.core.app.ActivityCompat
+import androidx.navigation.fragment.findNavController
 import androidx.preference.Preference
 import code.name.monkey.appthemehelper.util.VersionUtils
 import code.name.monkey.retromusic.BLUETOOTH_PLAYBACK
 import code.name.monkey.retromusic.EQUALIZER
 import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.SENDSPIN_SETTINGS
 import code.name.monkey.retromusic.activities.base.AbsBaseActivity.Companion.BLUETOOTH_PERMISSION_REQUEST
 import code.name.monkey.retromusic.util.NavigationUtil
 
@@ -43,6 +45,10 @@ class AudioSettings : AbsSettingsFragment() {
         }
         eqPreference?.setOnPreferenceClickListener {
             NavigationUtil.openEqualizer(requireActivity())
+            true
+        }
+        findPreference<Preference>(SENDSPIN_SETTINGS)?.setOnPreferenceClickListener {
+            findNavController().navigate(R.id.action_audioSettings_to_sendspinSettingsFragment)
             true
         }
         val bluetoothPreference: Preference? = findPreference(BLUETOOTH_PLAYBACK)

@@ -20,9 +20,12 @@ android {
             useSupportLibrary = true
         }
 
-        applicationId = namespace
+        // TEMPORARY (sendspin branch): separate package so the test build installs next to
+        // the normal app. Revert to `namespace` before merging; see HANDOFF.md.
+        applicationId = "$namespace.sendspintest"
         versionCode = 10703
         versionName = "7.0.3"
+        versionNameSuffix = " sendspin-test"
     }
     val signingProperties = getProperties("retro.properties")
     val theSigningConfig = if (signingProperties != null) {
@@ -62,7 +65,9 @@ android {
             excludes += listOf(
                 "META-INF/LICENSE",
                 "META-INF/NOTICE",
-                "META-INF/java.properties"
+                "META-INF/java.properties",
+                // BouncyCastle (Sendspin) ships multi-release OSGi manifests.
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
     }
@@ -120,6 +125,9 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp3.logging.interceptor)
+    implementation(libs.bouncycastle.bcprov)
+    // Sendspin: scanning pairing QR codes (ZXing, no Play Services).
+    implementation(libs.zxing.android.embedded)
 
     implementation(libs.afollestad.material.dialogs.core)
     implementation(libs.afollestad.material.dialogs.input)

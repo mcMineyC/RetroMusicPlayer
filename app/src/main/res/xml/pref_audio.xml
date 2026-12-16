@@ -38,6 +38,13 @@
         android:title="@string/pref_title_replay_gain" />
 
     <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreference
+        android:key="sendspin_settings"
+        android:layout="@layout/list_item_view"
+        android:summary="@string/pref_summary_sendspin_settings"
+        android:title="@string/sendspin"
+        app:icon="@drawable/ic_volume_up" />
+
+    <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreference
         android:key="equalizer"
         android:layout="@layout/list_item_view_no_title"
         android:title="@string/equalizer"
