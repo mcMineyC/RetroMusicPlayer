@@ -113,12 +113,13 @@ class SendspinRouteProvider(
     }
 
     override fun onDiscoveryRequestChanged(request: MediaRouteDiscoveryRequest?) {
-        // Browse mDNS only during active scans (an open route dialog). RouteControllers and
-        // the manager's active playback group also hold discovery locks to bridge gaps.
-        val wanted = request != null && request.isActiveScan &&
-            request.selector.hasControlCategory(CATEGORY_SENDSPIN)
+        // Browse mDNS during active scans (an open route dialog) or whenever Sendspin routes
+        // are requested and we are already active. RouteControllers also hold discovery locks.
+        val wanted = request != null && request.selector.hasControlCategory(CATEGORY_SENDSPIN) &&
+            (request.isActiveScan || manager.active.value.isNotEmpty())
+        
         if (wanted == scanDiscovery) return
-        Log.d(TAG, "onDiscoveryRequestChanged: scanDiscovery=$wanted")
+        Log.d(TAG, "onDiscoveryRequestChanged: scanDiscovery=$wanted (activeScan=${request?.isActiveScan})")
         scanDiscovery = wanted
         if (wanted) manager.acquireDiscovery() else manager.releaseDiscovery()
     }
@@ -160,6 +161,7 @@ class SendspinRouteProvider(
         val routes = published.filter { it.roles.isEmpty() || "player@v1" in it.roles }.map { device ->
             // Per-device volume only when that device plays alone.
             val state = active[device.key]?.takeIf { active.size == 1 }
+            val isSelected = active.containsKey(device.key)
             baseRoute(
                 ROUTE_ID_PREFIX + device.key,
                 device.name,
@@ -173,7 +175,7 @@ class SendspinRouteProvider(
             )
                 .setDeviceType(MediaRouter.RouteInfo.DEVICE_TYPE_REMOTE_SPEAKER)
                 .setEnabled(true)
-                .setConnectionState(if (device.isReachable) MediaRouter.RouteInfo.CONNECTION_STATE_CONNECTED else MediaRouter.RouteInfo.CONNECTION_STATE_DISCONNECTED)
+                .setConnectionState(if (isSelected) MediaRouter.RouteInfo.CONNECTION_STATE_CONNECTED else MediaRouter.RouteInfo.CONNECTION_STATE_DISCONNECTED)
                 .setExtras(Bundle().apply { putStringArrayList(EXTRA_DEVICE_KEYS, arrayListOf(device.key)) })
                 .build()
         }.toMutableList()
@@ -192,6 +194,7 @@ class SendspinRouteProvider(
                 volume != null,
             )
                 .setDeviceType(MediaRouter.RouteInfo.DEVICE_TYPE_REMOTE_SPEAKER)
+                .setConnectionState(if (playing) MediaRouter.RouteInfo.CONNECTION_STATE_CONNECTED else MediaRouter.RouteInfo.CONNECTION_STATE_DISCONNECTED)
                 .setExtras(Bundle().apply { putStringArrayList(EXTRA_DEVICE_KEYS, ArrayList(group.keys)) })
                 .build()
         }
