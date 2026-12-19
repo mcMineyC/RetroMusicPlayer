@@ -10,9 +10,7 @@ detailed configuration.
 
 ## Testing build
 
-- `applicationId` is temporarily `code.name.monkey.retromusic.sendspintest` (debug adds
-  `.debug`), the launcher name is "Retro Music (Sendspin test)", and `versionNameSuffix` is
-  ` sendspin-test`. It installs next to the normal app. **Revert both before merging.**
+- `applicationId` and launcher `app_name` have been reverted back to normal (`code.name.monkey.retromusic` and "Retro Music").
 - The Kotlin `namespace` (R class, packages) is unchanged.
 
 ## Protocol notes (spec: github.com/Sendspin/spec README, read 2026-11-29)
@@ -172,5 +170,5 @@ Wiring outside the package:
 
 ## Before merging
 
-- Revert `applicationId`/`versionNameSuffix` in `app/build.gradle.kts` and `app_name` in
+- [x] Revert `applicationId`/`versionNameSuffix` in `app/build.gradle.kts` and `app_name` in
   `values/donottranslate.xml`.

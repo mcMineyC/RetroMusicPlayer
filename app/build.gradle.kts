@@ -20,12 +20,9 @@ android {
             useSupportLibrary = true
         }
 
-        // TEMPORARY (sendspin branch): separate package so the test build installs next to
-        // the normal app. Revert to `namespace` before merging; see HANDOFF.md.
-        applicationId = "$namespace.sendspintest"
+        applicationId = namespace
         versionCode = 10703
         versionName = "7.0.3"
-        versionNameSuffix = " sendspin-test"
     }
     val signingProperties = getProperties("retro.properties")
     val theSigningConfig = if (signingProperties != null) {
