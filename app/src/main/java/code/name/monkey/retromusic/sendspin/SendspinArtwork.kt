@@ -26,6 +26,8 @@ class SendspinArtworkSource(val song: Song) {
 
     override fun equals(other: Any?) = other is SendspinArtworkSource && other.key == key
     override fun hashCode() = key.hashCode()
+
+    override fun toString(): String = "SendspinArtworkSource(song=${song.title}, key=$key)"
 }
 
 /**
@@ -45,6 +47,7 @@ class SendspinArtwork(context: Context, private val artists: ArtistRepository) {
         if (!channel.streamed) return ByteArray(0)
         val cacheKey = "${source.key}|${channel.source}|${channel.format}|${channel.width}x${channel.height}"
         cache.get(cacheKey)?.let { return it }
+        Log.d(TAG, "Rendering artwork: source=${channel.source}, size=${channel.width}x${channel.height}")
         val model = (if (channel.source == "artist") artistModel(source.song) else albumModel(source.song))
             ?: return ByteArray(0)
         val bitmap = load(model, channel.width, channel.height) ?: return ByteArray(0)
@@ -56,6 +59,7 @@ class SendspinArtwork(context: Context, private val artists: ArtistRepository) {
     /** Colors from the album art's palette, or from the app's accent color without art. */
     fun colors(source: SendspinArtworkSource): SendspinColorState {
         colorCache.get(source.key)?.let { return it }
+        Log.d(TAG, "Extracting colors for ${source.song.title}")
         val bitmap = albumModel(source.song)?.let { load(it, PALETTE_SIZE, PALETTE_SIZE) }
         val state = if (bitmap != null) {
             val palette = Palette.from(bitmap).generate()
@@ -85,7 +89,7 @@ class SendspinArtwork(context: Context, private val artists: ArtistRepository) {
             .submit(width, height).get(LOAD_TIMEOUT_S, TimeUnit.SECONDS)
     } catch (e: Exception) {
         // No art for this track (or it couldn't be loaded): the channel gets cleared.
-        Log.d(TAG, "No artwork: ${e.message}")
+        Log.d(TAG, "No artwork found for model: $model, error: ${e.message}")
         null
     }
 

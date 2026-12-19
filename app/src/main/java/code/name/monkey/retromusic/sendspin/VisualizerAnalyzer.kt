@@ -1,5 +1,6 @@
 package code.name.monkey.retromusic.sendspin
 
+import android.util.Log
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
@@ -84,6 +85,7 @@ class VisualizerAnalyzer {
     }
 
     private fun configure(rate: Int) {
+        Log.d("VisualizerAnalyzer", "Configuring analyzer for ${rate}Hz")
         sampleRate = rate
         n = if (rate > 32_000) 2048 else 1024
         window = FloatArray(n) { (0.5 - 0.5 * cos(2 * PI * it / n)).toFloat() }

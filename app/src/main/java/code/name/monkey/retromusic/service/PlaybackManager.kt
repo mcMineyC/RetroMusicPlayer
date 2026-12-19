@@ -64,7 +64,7 @@ class PlaybackManager(val context: Context) {
     }
 
     fun play(onNotInitialized: () -> Unit) {
-        if (PreferenceUtil.isSpeakerDisabled && speakerEnabled()) {
+        if (isLocalPlayback && PreferenceUtil.isSpeakerDisabled && speakerEnabled()) {
             context.showToast(R.string.speaker_disabled)
             return
         }

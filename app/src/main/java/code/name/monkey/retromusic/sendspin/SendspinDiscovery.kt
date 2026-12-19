@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -19,8 +20,14 @@ import java.net.Inet6Address
  */
 class SendspinDiscovery(context: Context) {
 
-    private val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private val attributionContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.createAttributionContext("sendspin")
+    } else {
+        context
+    }
+
+    private val nsd = attributionContext.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val wifi = attributionContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     private val main = Handler(Looper.getMainLooper())
 
     private val _endpoints = MutableStateFlow<List<SendspinEndpoint>>(emptyList())
@@ -36,6 +43,7 @@ class SendspinDiscovery(context: Context) {
 
     fun start() {
         if (listener != null) return
+        Log.d(TAG, "Starting Sendspin discovery")
         // Some devices drop multicast replies without a lock held.
         multicastLock = runCatching {
             wifi.createMulticastLock("sendspin-discovery").apply {
@@ -44,17 +52,24 @@ class SendspinDiscovery(context: Context) {
             }
         }.getOrNull()
         val l = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onDiscoveryStarted(serviceType: String) {
+                Log.d(TAG, "Discovery started for $serviceType")
+            }
+            override fun onDiscoveryStopped(serviceType: String) {
+                Log.d(TAG, "Discovery stopped for $serviceType")
+            }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Discovery failed to start: $errorCode")
                 main.post { if (listener === this) listener = null }
             }
 
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                Log.w(TAG, "Discovery failed to stop: $errorCode")
+            }
 
             override fun onServiceFound(info: NsdServiceInfo) {
+                Log.d(TAG, "Service found: ${info.serviceName}")
                 main.post {
                     pending.removeAll { it.serviceName == info.serviceName }
                     pending.addLast(info)
@@ -63,6 +78,7 @@ class SendspinDiscovery(context: Context) {
             }
 
             override fun onServiceLost(info: NsdServiceInfo) {
+                Log.d(TAG, "Service lost: ${info.serviceName}")
                 main.post {
                     pending.removeAll { it.serviceName == info.serviceName }
                     if (resolved.remove(keyFor(info.serviceName)) != null) publish()
@@ -79,11 +95,11 @@ class SendspinDiscovery(context: Context) {
     }
 
     fun stop() {
+        Log.d(TAG, "Stopping Sendspin discovery")
         listener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         listener = null
         pending.clear()
-        resolved.clear()
-        publish()
+        // Keep resolved endpoints so routes don't vanish immediately when a scan stops.
         multicastLock?.let { runCatching { it.release() } }
         multicastLock = null
     }
@@ -93,22 +109,29 @@ class SendspinDiscovery(context: Context) {
         if (resolving || listener == null) return
         val next = pending.removeFirstOrNull() ?: return
         resolving = true
+        Log.d(TAG, "Resolving service: ${next.serviceName}")
         nsd.resolveService(next, object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                Log.w(TAG, "Resolve failed for ${info.serviceName}: $errorCode")
                 main.post {
                     resolving = false
-                    if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) pending.addLast(info)
+                    if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) {
+                        Log.d(TAG, "Resolve failed with FAILURE_ALREADY_ACTIVE, re-queueing ${info.serviceName}")
+                        pending.addLast(info)
+                    }
                     resolveNext()
                 }
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
+                Log.d(TAG, "Service resolved: ${info.serviceName}")
                 main.post {
                     resolving = false
                     toEndpoint(info)?.let {
+                        Log.d(TAG, "New endpoint: ${it.name} (${it.host}:${it.port})")
                         resolved[it.key] = it
                         publish()
-                    }
+                    } ?: Log.d(TAG, "Resolved info could not be converted to endpoint: $info")
                     resolveNext()
                 }
             }
@@ -130,6 +153,7 @@ class SendspinDiscovery(context: Context) {
     }
 
     private fun publish() {
+        Log.d(TAG, "Publishing ${resolved.size} endpoints")
         _endpoints.value = resolved.values.toList()
     }
 

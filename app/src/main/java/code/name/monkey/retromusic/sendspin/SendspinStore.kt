@@ -55,6 +55,7 @@ class SendspinStore(context: Context) {
             if (existing != null) {
                 X25519KeyPair.fromPrivate(B64Url.decode(existing))
             } else {
+                Log.d(TAG, "Generating new server identity key")
                 X25519KeyPair.generate().also {
                     d.put(KEY_SERVER_PRIVATE, B64Url.encode(it.privateKey))
                     save()
@@ -71,6 +72,7 @@ class SendspinStore(context: Context) {
             d.optString(KEY_GROUP_ID).ifEmpty { null } ?: B64Url.encode(
                 ByteArray(32).also { SecureRandom().nextBytes(it) }
             ).also {
+                Log.d(TAG, "Generating new server group ID")
                 d.put(KEY_GROUP_ID, it)
                 save()
             }
@@ -83,7 +85,11 @@ class SendspinStore(context: Context) {
     fun setLongTermPsk(clientId: String, psk: ByteArray?): Unit = synchronized(lock) {
         val d = data()
         val paired = d.optJSONObject(KEY_PAIRED) ?: JSONObject().also { d.put(KEY_PAIRED, it) }
-        if (psk == null) paired.remove(clientId) else {
+        if (psk == null) {
+            Log.d(TAG, "Removing long-term PSK for $clientId")
+            paired.remove(clientId)
+        } else {
+            Log.d(TAG, "Saving long-term PSK for $clientId")
             paired.put(clientId, B64Url.encode(psk))
             // Approval for unpaired access is discarded on a successful pairing.
             approvals().remove(clientId)
@@ -101,6 +107,7 @@ class SendspinStore(context: Context) {
     fun isApproved(clientId: String): Boolean = synchronized(lock) { approvals().has(clientId) }
 
     fun setApproved(clientId: String, approved: Boolean): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting approval for $clientId: $approved")
         if (approved) approvals().put(clientId, true) else approvals().remove(clientId)
         save()
     }
@@ -117,6 +124,7 @@ class SendspinStore(context: Context) {
     fun isSourceApproved(clientId: String): Boolean = synchronized(lock) { sourceApprovals().has(clientId) }
 
     fun setSourceApproved(clientId: String, approved: Boolean): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting source approval for $clientId: $approved")
         if (approved) sourceApprovals().put(clientId, true) else sourceApprovals().remove(clientId)
         save()
     }
@@ -133,6 +141,7 @@ class SendspinStore(context: Context) {
         if (current?.optString("name") == name && current.optString("key") == deviceKey &&
             current.optJSONArray("roles")?.toString() == rolesJson.toString()
         ) return@synchronized
+        Log.d(TAG, "Remembering client $clientId as '$name'")
         known.put(clientId, JSONObject().put("name", name).put("key", deviceKey).put("roles", rolesJson))
         save()
     }
@@ -157,6 +166,7 @@ class SendspinStore(context: Context) {
         knownClients().entries.firstOrNull { it.value.second == deviceKey }?.key
 
     fun forgetClient(clientId: String): Unit = synchronized(lock) {
+        Log.d(TAG, "Forgetting client $clientId")
         val d = data()
         d.optJSONObject(KEY_PAIRED)?.remove(clientId)
         approvals().remove(clientId)
@@ -174,6 +184,7 @@ class SendspinStore(context: Context) {
     }
 
     fun setManualClients(clients: List<ManualClient>): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting manual clients: ${clients.size}")
         data().put(KEY_MANUAL, JSONArray().apply {
             clients.forEach { put(JSONObject().put("host", it.host).put("port", it.port).put("path", it.path)) }
         })
@@ -190,6 +201,7 @@ class SendspinStore(context: Context) {
     }
 
     fun setSpeakerGroups(groups: List<SpeakerGroup>): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting speaker groups: ${groups.size}")
         data().put(KEY_GROUPS, JSONArray().apply {
             groups.forEach { g -> put(JSONObject().put("id", g.id).put("name", g.name).put("keys", JSONArray(g.keys))) }
         })

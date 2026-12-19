@@ -1,6 +1,7 @@
 package code.name.monkey.retromusic.sendspin
 
 import android.content.Context
+import android.util.Log
 import androidx.mediarouter.media.MediaRouter
 import code.name.monkey.retromusic.cast.RemotePlaybackFactory
 import code.name.monkey.retromusic.service.playback.Playback
@@ -20,7 +21,11 @@ class SendspinPlaybackFactory(
 ) : RemotePlaybackFactory {
     override fun create(route: MediaRouter.RouteInfo): Playback? {
         val keys = SendspinRouteProvider.deviceKeys(route) ?: return fallback.create(route)
-        if (!manager.enabled.value) return null
+        if (!manager.enabled.value) {
+            Log.w("SendspinPlaybackFactory", "Cannot create playback: Sendspin disabled")
+            return null
+        }
+        Log.d("SendspinPlaybackFactory", "Creating playback for keys: $keys (spotify=${PreferenceUtil.isSpotifyMode})")
         return if (PreferenceUtil.isSpotifyMode) {
             SendspinSpotifyPlayback(context, manager, engine(), keys)
         } else {

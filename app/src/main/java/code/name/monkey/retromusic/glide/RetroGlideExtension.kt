@@ -64,7 +64,8 @@ object RetroGlideExtension {
     }
 
     private fun getSongModel(song: Song, ignoreMediaStore: Boolean): Any {
-        return if (ignoreMediaStore) {
+        // Ogg covers are embedded in the file; MediaStore album art often misses them.
+        return if (ignoreMediaStore || song.data.endsWith(".ogg", ignoreCase = true)) {
             AudioFileCover(song.data)
         } else {
             getMediaStoreAlbumCoverUri(song.albumId)

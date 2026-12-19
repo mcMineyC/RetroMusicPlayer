@@ -1,7 +1,9 @@
 package code.name.monkey.retromusic.sendspin
 
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -348,6 +350,7 @@ class SendspinConnection(
     val isPairing: Boolean get() = pairing != null
 
     fun start() {
+        Log.d(TAG, "Starting connection to ${endpoint.name} (${endpoint.host}:${endpoint.port})")
         transport.start(transportCallback)
         scheduler.schedule({
             if (phase != Phase.ACTIVE && phase != Phase.REHANDSHAKE && phase != Phase.CLOSED) {
@@ -361,6 +364,7 @@ class SendspinConnection(
         val pl: SendspinPairingListener?
         synchronized(stateLock) {
             if (phase == Phase.CLOSED) return
+            Log.d(TAG, "Closing connection to $clientName: reason=$reason")
             phase = Phase.CLOSED
             closeReason = reason
             pl = if (pairing != null) pairingListener else null
@@ -420,6 +424,7 @@ class SendspinConnection(
     }
 
     private fun flushDeferred(): Unit = synchronized(sendLock) {
+        if (deferred.isNotEmpty()) Log.d(TAG, "Flushing ${deferred.size} deferred messages to $clientName")
         val pending = ArrayList(deferred)
         deferred.clear()
         for ((id, body) in pending) if (id == 0) sendBinary(0, body) else sendEncrypted(body)
@@ -436,6 +441,7 @@ class SendspinConnection(
 
     fun sendStreamStart(format: SendspinFormat, codecHeader: String?): Unit = synchronized(sendLock) {
         if (!canControlPlayer || !available) return
+        Log.d(TAG, "Starting player stream to $clientName: $format")
         val player = format.toJson()
         codecHeader?.let { player.put("codec_header", it) }
         sendJson("stream/start", JSONObject().put("server_transmitted", nowUs()).put("player", player))
@@ -445,6 +451,7 @@ class SendspinConnection(
     /** Starts (or reconfigures in place) the visualizer stream with [config]. */
     fun sendVisualizerStreamStart(config: VisualizerConfig): Unit = synchronized(sendLock) {
         if (!visualizerActive || !isStreamable) return
+        Log.d(TAG, "Starting visualizer stream to $clientName")
         val o = JSONObject().put("types", JSONArray(config.types.toList())).put("rate_max", config.rateMax)
         if ("spectrum" in config.types) {
             o.put("spectrum", JSONObject().put("n_disp_bins", config.bins).put("scale", config.scale)
@@ -462,6 +469,7 @@ class SendspinConnection(
         if (playerStreamActive) roles.put("player")
         if (visualizerStreamActive) roles.put("visualizer")
         if (roles.length() == 0) return
+        Log.d(TAG, "Clearing streams for $clientName: $roles")
         sendJson("stream/clear", JSONObject().put("server_transmitted", nowUs()).put("roles", roles))
         if (visualizerStreamActive) resetVisualizerAccounting()
     }
@@ -486,6 +494,7 @@ class SendspinConnection(
             roles.put("artwork")
         }
         if (roles.length() == 0) return
+        Log.d(TAG, "Ending streams for $clientName: $roles")
         sendJson("stream/end", JSONObject().put("roles", roles))
         if (player) playerStreamActive = false
         if (visualizer) {
@@ -628,6 +637,7 @@ class SendspinConnection(
         val last = wanted.indexOfLast { it.streamed }
         val channels = JSONArray()
         for (i in 0..last) channels.put(wanted[i].toJson())
+        Log.d(TAG, "Starting artwork stream to $clientName: $last+1 channels")
         sendJson("stream/start", JSONObject().put("server_transmitted", nowUs())
             .put("artwork", JSONObject().put("channels", channels)))
         artworkStreamActive = true
@@ -657,6 +667,7 @@ class SendspinConnection(
     }
 
     private fun beginArtworkTransfer(channel: Int, timestampUs: Long, image: ByteArray) {
+        Log.d(TAG, "Starting artwork transfer for $clientName ch$channel: ${image.size} bytes")
         sendArtworkAnnounce(channel, timestampUs, image.size)
         if (image.isEmpty()) {
             nextQueuedArtwork()
@@ -677,6 +688,7 @@ class SendspinConnection(
 
     private fun cancelArtworkTransfer() {
         val t = artInFlight ?: return
+        Log.d(TAG, "Cancelling artwork transfer for $clientName ch${t.channel}")
         artInFlight = null
         sendEncrypted(byteArrayOf((ART_TYPE_BASE + t.channel).toByte(), ART_FLAG_CANCEL.toByte()))
     }
@@ -728,6 +740,7 @@ class SendspinConnection(
         sourceWanted = true
         if (!sourceActive || !isOpen || !playbackDeclared || sourceSignal == null || !available) return
         if (sourceStartOutstanding || sourceStreamOpen) return
+        Log.d(TAG, "Asking $clientName to start source stream")
         sourceStartOutstanding = true
         sendJson("server/command", JSONObject().put("source", JSONObject().put("command", "start")))
     }
@@ -736,6 +749,7 @@ class SendspinConnection(
         sourceWanted = false
         if (!sourceActive || !isOpen) return
         if (!sourceStartOutstanding && !sourceStreamOpen) return
+        Log.d(TAG, "Asking $clientName to stop source stream")
         // In-flight answers to the earlier start stay valid until client-stream/end arrives.
         sendJson("server/command", JSONObject().put("source", JSONObject().put("command", "stop")))
     }
@@ -760,11 +774,13 @@ class SendspinConnection(
         val id = clientId ?: return
         if (credentialMismatch && store.isPaired(id)) {
             // Must not declare playback while our record exists; the user has to re-pair.
+            Log.w(TAG, "Refusing activation for $clientName: credential mismatch")
             activateEmpty()
             close(SendspinCloseReason.CREDENTIAL_MISMATCH)
             return
         }
         if (!isPaired && !unpairedAccess) {
+            Log.w(TAG, "Refusing activation for $clientName: pairing required")
             activateEmpty()
             close(SendspinCloseReason.PAIRING_REQUIRED)
             return
@@ -788,6 +804,7 @@ class SendspinConnection(
         sourceActive = offers("source@v1") && (isPaired || store.isSourceApproved(id))
         if (sourceActive) roles.put("source@v1")
         if ((playerOffered && !player) || roles.length() == 0) {
+            Log.w(TAG, "Refusing activation for $clientName: unsupported roles (offered=${helloRoles.filter { it.endsWith("@v1") }})")
             metadataActive = false; controllerActive = false; artworkActive = false
             visualizerActive = false; colorActive = false; sourceActive = false
             activateEmpty()
@@ -801,6 +818,7 @@ class SendspinConnection(
         readyReported = false
         readyFired = false
         phase = Phase.ACTIVE
+        Log.d(TAG, "Activating playback for $clientName with roles: $roles")
         sendJson("server/activate", JSONObject()
             .put("activities", activities())
             .put("active_roles", roles))
@@ -814,6 +832,7 @@ class SendspinConnection(
      */
     fun deactivate(): Unit = synchronized(stateLock) {
         if (!isActive || !playbackDeclared) return
+        Log.d(TAG, "Deactivating playback for $clientName")
         synchronized(sendLock) { endStreams(player = true, visualizer = true, artwork = true) }
         if (sourceStreamOpen || sourceStartOutstanding) stopSource()
         sendGroupUpdate(playing = false)
@@ -850,6 +869,7 @@ class SendspinConnection(
      */
     fun beginPairing(request: PairingRequest, ui: SendspinPairingListener): Boolean = synchronized(stateLock) {
         if (!isActive || pairing != null || clientId == null) return false
+        Log.d(TAG, "Beginning pairing with $clientName: method=${request.javaClass.simpleName}")
         if (request is PairingRequest.Token) {
             if (!request.token.clientKey.contentEquals(B64Url.decode(clientId!!))) return false
             if (!offeredPairMethods.contains("pairing_psk")) return false
@@ -861,7 +881,10 @@ class SendspinConnection(
             return true
         }
         // A long-term session can't declare 'pairing'; the client is paired already.
-        if (handshakeCategory == CATEGORY_LONG_TERM) return false
+        if (handshakeCategory == CATEGORY_LONG_TERM) {
+            Log.d(TAG, "Already paired with $clientName")
+            return false
+        }
         pairing = request
         pairingListener = ui
         activatePairing()
@@ -871,6 +894,7 @@ class SendspinConnection(
     /** Dynamic pairing: the code the user read from the speaker (digits), or its `SP:1` token. */
     fun submitPairingCode(code: String): Unit = synchronized(stateLock) {
         if (pairing !is PairingRequest.DynamicCode || nonceA == null || !isActive) return
+        Log.d(TAG, "Submitting pairing code for $clientName")
         val prs = if (pairingQr) {
             PairingToken.parseDynamicCode(code) ?: return
         } else {
@@ -885,6 +909,7 @@ class SendspinConnection(
     /** The user cancelled pairing in the UI. */
     fun cancelPairing(): Unit = synchronized(stateLock) {
         if (pairing == null || phase == Phase.CLOSED) return
+        Log.d(TAG, "User cancelled pairing with $clientName")
         if (isActive && pairingIndex > 0) sendJson("pair/abort", JSONObject().put("reason", "user_cancelled"))
         endPairing(SendspinCloseReason.PAIRING_FAILED)
     }
@@ -1010,6 +1035,7 @@ class SendspinConnection(
                 handshakeCategory = if (lt != null) CATEGORY_LONG_TERM else CATEGORY_SENTINEL
             }
         }
+        Log.d(TAG, "Initializing handshake with $id, category=$handshakeCategory")
 
         val serverInit = JSONObject().put("type", "server/init").put("payload",
             JSONObject().put("server_id", store.serverId).put("version", 1)).toString()
@@ -1037,6 +1063,7 @@ class SendspinConnection(
         var result = initiator.readMessage2(message2, handshakePsk)
         if (result == null && allowFallback && !handshakePsk.contentEquals(SendspinPsk.SENTINEL)) {
             // The client could not use the PSK we referenced: an authenticated credential mismatch.
+            Log.d(TAG, "Handshake PSK rejected by ${endpoint.name}, falling back to Sentinel")
             result = initiator.readMessage2(message2, SendspinPsk.SENTINEL)
             if (result != null) credentialMismatch = true
         }
@@ -1059,9 +1086,11 @@ class SendspinConnection(
         }
         if (credentialMismatch && pairing is PairingRequest.Token) {
             // Fell back to the Sentinel: the token doesn't match this client's pairing PSK.
+            Log.w(TAG, "Token pairing failed for ${endpoint.name}: credential mismatch")
             close(SendspinCloseReason.PAIRING_FAILED)
             return
         }
+        Log.d(TAG, "Handshake complete for $clientName, category=$handshakeCategory, paired=$isPaired")
         phase = Phase.HELLO
         val hello = JSONObject().put("name", truncate(serverName, 64))
         java.util.Locale.getDefault().toLanguageTag().takeIf { it.isNotEmpty() && it != "und" }?.let {
@@ -1115,6 +1144,7 @@ class SendspinConnection(
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun dispatch(id: Int, data: ByteArray, offset: Int, received: Long) {
         if (id == SOURCE_AUDIO) return onSourceAudio(data, offset)
         if (id != 0) return // Other client→server binary types are unassigned or inactive.
@@ -1165,6 +1195,7 @@ class SendspinConnection(
         bufferCapacity = (support?.optInt("buffer_capacity", DEFAULT_BUFFER_CAPACITY) ?: DEFAULT_BUFFER_CAPACITY)
             .coerceAtLeast(MIN_BUFFER_CAPACITY)
         visualizerCapacity = payload.optJSONObject("visualizer@v1_support")?.optInt("buffer_capacity", 0)?.coerceAtLeast(0) ?: 0
+        Log.d(TAG, "Client hello from $clientName: roles=$helloRoles, formats=${supportedFormats.size}")
         clientId?.let { store.rememberClient(it, clientName, endpoint.key, helloRoles) }
         listener.onHello(this)
 
@@ -1172,6 +1203,7 @@ class SendspinConnection(
             pairing != null -> activatePairing()
             incoming -> {
                 // Hold the client idle until the user picks it.
+                Log.d(TAG, "Holding incoming connection from $clientName idle")
                 phase = Phase.ACTIVE
                 activateEmpty()
             }
@@ -1194,10 +1226,12 @@ class SendspinConnection(
             }
             null -> return
         }
+        Log.d(TAG, "Activating pairing for $clientName: method=$method, format=$format")
         val descriptor = pairMethods.optJSONObject(method)
         val formatOffered = format == null ||
             descriptor?.optJSONArray("formats").strings().contains(format)
         if (descriptor == null || !formatOffered) {
+            Log.w(TAG, "$clientName does not offer $method ${format ?: ""}")
             if (pairingOnly || phase == Phase.HELLO) activateEmpty()
             endPairing(SendspinCloseReason.PAIRING_METHOD_UNSUPPORTED)
             return
@@ -1274,6 +1308,7 @@ class SendspinConnection(
             val present = s.optString("signal") == "present"
             val first = sourceSignal == null
             if (first || present != sourceSignal) {
+                Log.d(TAG, "$clientName source signal changed: $present")
                 sourceSignal = present
                 if (readyFired) listener.onSourceSignal(this, present)
             }
@@ -1287,6 +1322,7 @@ class SendspinConnection(
         if (!readyFired) {
             // Clients report unavailable until their clock is synced; ready means both.
             if (!available) return
+            Log.d(TAG, "Connection to $clientName is ready for roles")
             readyFired = true
             listener.onReady(this)
             if (sourceWanted) startSource()
@@ -1296,6 +1332,7 @@ class SendspinConnection(
         if (artworkChanged) listener.onArtworkChannels(this)
         if (visualizerChanged) listener.onVisualizerConfig(this)
         if (wasAvailable != available) {
+            Log.d(TAG, "$clientName availability changed: $available")
             if (!available) {
                 // A source that went unavailable stopped streaming (an implicit stop).
                 sourceStartOutstanding = false
@@ -1313,9 +1350,11 @@ class SendspinConnection(
         if (!controllerActive) return // Inactive role: ignore, don't validate.
         val command = c.optString("command")
         if (command !in controllerCommands) return
+        Log.d(TAG, "Received command from $clientName: $command")
         listener.onControllerCommand(this, c)
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun onSourceStreamStart(payload: JSONObject) {
         val s = payload.optJSONObject("source") ?: return
         if (!sourceActive) return
@@ -1331,6 +1370,7 @@ class SendspinConnection(
         ) {
             throw IllegalStateException("unsupported source format $format")
         }
+        Log.d(TAG, "$clientName started source stream: $codec")
         sourceStartOutstanding = false
         sourceStreamOpen = true
         listener.onSourceStream(this, format)
@@ -1339,6 +1379,7 @@ class SendspinConnection(
     private fun onSourceStreamEnd(payload: JSONObject) {
         val roles = payload.optJSONArray("roles")?.strings()
         if (roles != null && "source" !in roles) return
+        Log.d(TAG, "$clientName ended source stream")
         // Also a decline when no stream was open.
         sourceStartOutstanding = false
         if (sourceStreamOpen) {
@@ -1383,6 +1424,7 @@ class SendspinConnection(
         val index = payload.getInt("pairing_index")
         if (index < pairingIndex) return // Leftover from a superseded pairing.
         if (index > pairingIndex) throw IllegalStateException("pairing_index from the future")
+        Log.d(TAG, "Pairing init from $clientName: index=$index, round=$round")
         when (request) {
             is PairingRequest.Token -> Unit // client/pair-finalize follows at once.
             is PairingRequest.StaticCode -> {
@@ -1405,6 +1447,7 @@ class SendspinConnection(
     }
 
     private fun startCpaceRound(prs: ByteArray) {
+        Log.d(TAG, "Starting CPace round for $clientName, round=$round")
         val sid = "sendspin-pair-pake-v1".toByteArray(Charsets.UTF_8) + handshakeHash +
             ByteBuffer.allocate(8).putInt(pairingIndex).putInt(round).array()
         cpaceSid = sid
@@ -1415,6 +1458,7 @@ class SendspinConnection(
 
     private fun onPairAuth(payload: JSONObject) {
         requirePairing()
+        Log.d(TAG, "Pairing auth from $clientName")
         val run = cpace ?: throw IllegalStateException("pair-auth before pair-auth was sent")
         val yb = B64Url.decode(payload.getString("pake_msg_2"))
         if (!run.receive(yb)) throw IllegalStateException("bad CPace share")
@@ -1423,7 +1467,9 @@ class SendspinConnection(
 
     private fun onPairRetry() {
         if (requirePairing() !is PairingRequest.DynamicCode) throw IllegalStateException("retry outside dynamic pairing")
+        Log.d(TAG, "Pairing retry requested by $clientName, new round=${round + 1}")
         if (round >= MAX_ROUNDS) {
+            Log.w(TAG, "Pairing failed: too many retries")
             sendJson("pair/abort", JSONObject().put("reason", "pairing_code_mismatch"))
             endPairing(SendspinCloseReason.PAIRING_FAILED)
             return
@@ -1436,9 +1482,11 @@ class SendspinConnection(
 
     private fun onPairConfirm(payload: JSONObject) {
         val request = requirePairing()
+        Log.d(TAG, "Pairing confirm from $clientName")
         val run = cpace ?: throw IllegalStateException("pair-confirm before CPace")
         val isk = run.isk ?: throw IllegalStateException("pair-confirm before pair-auth")
         if (!run.verifyClientTag(B64Url.decode(payload.getString("client_kc")))) {
+            Log.w(TAG, "Pairing failed: client tag mismatch")
             sendJson("pair/abort", JSONObject().put("reason", "pairing_code_mismatch"))
             endPairing(SendspinCloseReason.PAIRING_FAILED)
             return
@@ -1458,6 +1506,7 @@ class SendspinConnection(
             if (!MessageDigest.isEqual(code, enteredCode)) throw IllegalStateException("pairing code binding failed")
         }
         codeConfirmed = true
+        Log.d(TAG, "Pairing code confirmed for $clientName")
     }
 
     private fun unwrap(label: String, isk: ByteArray, wrapped: ByteArray): ByteArray {
@@ -1468,6 +1517,7 @@ class SendspinConnection(
 
     private fun onPairFinalize(payload: JSONObject) {
         val request = requirePairing()
+        Log.d(TAG, "Pairing finalize from $clientName")
         val psk = when (request) {
             is PairingRequest.Token -> B64Url.decode(payload.getString("long_term_psk"))
             else -> {
@@ -1480,6 +1530,7 @@ class SendspinConnection(
         ) {
             throw IllegalStateException("unusable long-term PSK")
         }
+        Log.d(TAG, "Successfully paired with $clientName")
         store.setLongTermPsk(clientId!!, psk)
         sendJson("server/pair-finalize", JSONObject())
         startRehandshake(psk, CATEGORY_LONG_TERM, Rehandshake.TO_LONG_TERM)
@@ -1487,6 +1538,7 @@ class SendspinConnection(
 
     /** In-band re-handshake to [psk] (category [category]) under the current keys. */
     private fun startRehandshake(psk: ByteArray, category: String, purpose: Rehandshake) {
+        Log.d(TAG, "Starting re-handshake with $clientName, category=$category, purpose=$purpose")
         val key = B64Url.decode(clientId!!)
         val initiator = NoiseInitiator(suite, store.serverKey, key, handshakeHash)
         handshake = initiator
@@ -1508,6 +1560,7 @@ class SendspinConnection(
             receiveCipher = result.receive
             handshakeHash = result.handshakeHash
         }
+        Log.d(TAG, "Re-handshake complete for $clientName, category=$handshakeCategory, purpose=$rehandshakePurpose")
         phase = Phase.ACTIVE
         when (rehandshakePurpose) {
             // Now on the pairing PSK: the activation that starts pairing is the first message.

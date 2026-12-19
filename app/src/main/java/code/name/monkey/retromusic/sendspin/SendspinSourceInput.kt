@@ -33,6 +33,7 @@ class SourceInput(private val format: SourceFormat) : PcmSource {
     val inputChannels: Int get() = format.channels
 
     override fun setOutputFormat(format: SendspinFormat): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting output format: $format")
         outFormat = format
         converter = PcmConverter(format.sampleRate, format.channels)
         buffer.clear()
@@ -66,7 +67,9 @@ class SourceInput(private val format: SourceFormat) : PcmSource {
             if (buffer.size > maxBytes) {
                 // Behind live: drop the oldest audio down to the target latency.
                 val keep = out.sampleRate * TARGET_MS / 1000 * out.pcmFrameBytes
-                buffer.take(buffer.size - keep)
+                val drop = buffer.size - keep
+                Log.d(TAG, "Source input backlog: dropping ${drop / out.pcmFrameBytes} frames")
+                buffer.take(drop)
             }
             lock.notifyAll()
         }
@@ -90,8 +93,12 @@ class SourceInput(private val format: SourceFormat) : PcmSource {
         val bytes = frames * out.pcmFrameBytes
         // Start once a little audio is buffered, so the first chunks don't run dry.
         if (!primed && buffer.size < out.sampleRate * PRIME_MS / 1000 * out.pcmFrameBytes) return PcmSource.NOT_READY
-        primed = true
+        if (!primed) {
+            Log.d(TAG, "Source input primed")
+            primed = true
+        }
         if (buffer.size < out.pcmFrameBytes) {
+            Log.d(TAG, "Source input ran dry")
             primed = false
             return PcmSource.NOT_READY
         }
@@ -107,12 +114,14 @@ class SourceInput(private val format: SourceFormat) : PcmSource {
     }
 
     fun release() {
+        Log.d(TAG, "Releasing SourceInput")
         flac?.release()
         flac = null
         synchronized(lock) { lock.notifyAll() }
     }
 
     private companion object {
+        private const val TAG = "SourceInput"
         const val PRIME_MS = 60
         const val TARGET_MS = 120
         const val MAX_BACKLOG_MS = 400
@@ -199,6 +208,7 @@ class LocalSourcePlayer(private val input: SourceInput) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val rate = input.inputRate
         val channels = if (input.inputChannels == 1) 1 else 2
+        Log.d("LocalSourcePlayer", "Starting local source playback at ${rate}Hz, ${channels}ch")
         input.setOutputFormat(SendspinFormat("pcm", channels, rate, 16))
         val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
         val minBuffer = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
@@ -234,6 +244,7 @@ class LocalSourcePlayer(private val input: SourceInput) {
         } catch (e: InterruptedException) {
             // Stopped.
         } finally {
+            Log.d("LocalSourcePlayer", "Stopping local source playback")
             runCatching { track.stop() }
             track.release()
         }

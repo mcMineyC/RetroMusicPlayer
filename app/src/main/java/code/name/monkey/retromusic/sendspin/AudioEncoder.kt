@@ -1,6 +1,7 @@
 package code.name.monkey.retromusic.sendspin
 
 import android.util.Base64
+import android.util.Log
 
 /**
  * Encodes Retro's internal PCM (interleaved 16-bit little-endian at the negotiated rate and
@@ -13,9 +14,12 @@ interface AudioEncoder {
     fun encode(pcm: ByteArray, offset: Int, frames: Int): ByteArray
 
     companion object {
-        fun create(format: SendspinFormat): AudioEncoder = when (format.codec) {
-            "flac" -> FlacEncoder(format.sampleRate, format.channels, format.bitDepth)
-            else -> PcmEncoder(format.channels, format.bitDepth)
+        fun create(format: SendspinFormat): AudioEncoder {
+            Log.d("AudioEncoder", "Creating encoder for $format")
+            return when (format.codec) {
+                "flac" -> FlacEncoder(format.sampleRate, format.channels, format.bitDepth)
+                else -> PcmEncoder(format.channels, format.bitDepth)
+            }
         }
 
         /** Codecs, bit depths and layouts the encoders can produce. */

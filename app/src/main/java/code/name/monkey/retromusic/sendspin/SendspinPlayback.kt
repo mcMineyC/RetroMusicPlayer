@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import code.name.monkey.retromusic.extensions.uri
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.model.Song
@@ -31,6 +32,7 @@ class SendspinPlayback(
     private val streamer = PcmStreamer(source, TARGET_AHEAD_US, object : PcmStreamer.Events {
         override fun onTrackStarted(track: Int) {
             main.post {
+                Log.d(TAG, "Track started on streamer: $track")
                 callbacks?.onTrackWentToNext()
                 // MusicService moved its position to the next song; describe that one.
                 current = MusicPlayerRemote.currentSong.takeIf { it.id != Song.emptySong.id }
@@ -39,6 +41,7 @@ class SendspinPlayback(
         }
 
         override fun onEnded() {
+            Log.d(TAG, "Streamer ended")
             main.post { callbacks?.onTrackEnded() }
         }
     })
@@ -60,8 +63,9 @@ class SendspinPlayback(
     override val audioSessionId: Int = 0
 
     override fun setDataSource(song: Song, force: Boolean, completion: (success: Boolean) -> Unit) {
+        Log.d(TAG, "setDataSource: ${song.title}")
         initialized = false
-        runOnWorker {
+        runOnWorker execute@ {
             if (released) return@execute
             val ok = source.open(song.uri)
             // A track jump inside a running stream is a stream/clear, not a new stream.
@@ -74,10 +78,12 @@ class SendspinPlayback(
     }
 
     override fun setNextDataSource(path: Uri?) {
+        Log.d(TAG, "setNextDataSource: $path")
         runOnWorker { source.setNext(path) }
     }
 
     override fun start(): Boolean {
+        Log.d(TAG, "start")
         playing = true
         streamer.setPlaying(true)
         pushMetadata()
@@ -85,6 +91,7 @@ class SendspinPlayback(
     }
 
     override fun pause(): Boolean {
+        Log.d(TAG, "pause")
         playing = false
         streamer.setPlaying(false)
         pushMetadata()
@@ -92,11 +99,13 @@ class SendspinPlayback(
     }
 
     override fun stop() {
+        Log.d(TAG, "stop")
         release()
     }
 
     override fun release() {
         if (released) return
+        Log.d(TAG, "release")
         released = true
         playing = false
         initialized = false
@@ -115,8 +124,9 @@ class SendspinPlayback(
     }
 
     override fun seek(whereto: Int, force: Boolean): Int {
+        Log.d(TAG, "seek to $whereto")
         pendingSeekMs = whereto
-        runOnWorker {
+        runOnWorker execute@ {
             if (released) return@execute
             source.seekTo(whereto)
             streamer.flush(whereto * 1000L)
@@ -164,6 +174,7 @@ class SendspinPlayback(
     }
 
     private companion object {
+        private const val TAG = "SendspinPlayback"
         /** Local files are buffered sources: keep a few seconds queued on the speaker. */
         const val TARGET_AHEAD_US = 4_000_000L
     }

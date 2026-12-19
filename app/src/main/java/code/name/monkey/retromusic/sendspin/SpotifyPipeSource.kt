@@ -18,7 +18,8 @@ import java.io.FileDescriptor
  */
 class SpotifyPipeSource(dir: File, private val positionMs: () -> Long) : PcmSource {
 
-    val path: String = File(dir, "sendspin-pcm.fifo").path
+    /** Unique per instance: a new speaker's pipe is opened before the old one is released. */
+    val path: String = File(dir, "sendspin-pcm-${System.nanoTime()}.fifo").path
     private var fd: FileDescriptor? = null
     private var converter: PcmConverter? = null
     private var format: SendspinFormat? = null
@@ -33,6 +34,7 @@ class SpotifyPipeSource(dir: File, private val positionMs: () -> Long) : PcmSour
     /** Creates the FIFO and opens its read end. Returns false if that failed. */
     fun open(): Boolean = synchronized(lock) {
         if (fd != null) return true
+        Log.d(TAG, "Opening Spotify pipe at $path")
         return try {
             File(path).delete()
             Os.mkfifo(path, "600".toInt(8))
@@ -45,6 +47,7 @@ class SpotifyPipeSource(dir: File, private val positionMs: () -> Long) : PcmSour
     }
 
     fun close(): Unit = synchronized(lock) {
+        Log.d(TAG, "Closing Spotify pipe")
         fd?.let { runCatching { Os.close(it) } }
         fd = null
         File(path).delete()
@@ -52,6 +55,7 @@ class SpotifyPipeSource(dir: File, private val positionMs: () -> Long) : PcmSour
 
     /** Drops converted audio not yet handed out (seek, track jump). */
     fun clear(): Unit = synchronized(lock) {
+        Log.d(TAG, "Clearing Spotify pipe buffer")
         out.clear()
         partialLen = 0
         converter?.reset()
@@ -59,6 +63,7 @@ class SpotifyPipeSource(dir: File, private val positionMs: () -> Long) : PcmSour
 
     override fun setOutputFormat(format: SendspinFormat): Unit = synchronized(lock) {
         if (this.format == format) return
+        Log.d(TAG, "Setting output format: $format")
         this.format = format
         converter = PcmConverter(format.sampleRate, format.channels)
         out.clear()

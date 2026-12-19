@@ -1,5 +1,6 @@
 package code.name.monkey.retromusic.sendspin
 
+import android.util.Log
 import org.bouncycastle.math.ec.rfc7748.X25519
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
@@ -31,25 +32,41 @@ class CPaceInitiator(prs: ByteArray, private val sid: ByteArray, ci: ByteArray =
 
     /** Processes Yb; returns false (abort) for a bad share or the neutral element. */
     fun receive(yb: ByteArray): Boolean {
-        if (yb.size != 32) return false
+        if (yb.size != 32) {
+            Log.w(TAG, "CPace receive: bad remote share size (${yb.size})")
+            return false
+        }
         val k = ByteArray(32)
-        if (!X25519.calculateAgreement(ya, 0, yb, 0, k, 0)) return false
+        if (!X25519.calculateAgreement(ya, 0, yb, 0, k, 0)) {
+            Log.w(TAG, "CPace receive: DH failed (neutral element?)")
+            return false
+        }
         val transcript = lvCat(publicShare, AD_A) + lvCat(yb, AD_B)
         val key = sha512(lvCat(DSI + "_ISK".toByteArray(), sid, k) + transcript)
         isk = key
         macKey = sha512("CPaceMac".toByteArray() + sid + key)
         remoteShare = yb
+        Log.d(TAG, "CPace receive: ISK derived")
         return true
     }
 
     /** Ta, sent as `server_kc`. */
-    fun serverTag(): ByteArray = hmac(macKey!!, lvCat(publicShare, AD_A))
+    fun serverTag(): ByteArray {
+        Log.d(TAG, "CPace: generating server tag")
+        return hmac(macKey!!, lvCat(publicShare, AD_A))
+    }
 
     /** Checks Tb (`client_kc`) in constant time. */
-    fun verifyClientTag(tag: ByteArray): Boolean =
-        MessageDigest.isEqual(hmac(macKey!!, lvCat(remoteShare!!, AD_B)), tag)
+    fun verifyClientTag(tag: ByteArray): Boolean {
+        val expected = hmac(macKey!!, lvCat(remoteShare!!, AD_B))
+        val ok = MessageDigest.isEqual(expected, tag)
+        if (!ok) Log.w(TAG, "CPace: client tag verification failed")
+        else Log.d(TAG, "CPace: client tag verified")
+        return ok
+    }
 
     companion object {
+        private const val TAG = "CPace"
         private val DSI = "CPace255".toByteArray()
         private val AD_A = "server".toByteArray()
         private val AD_B = "client".toByteArray()

@@ -16,6 +16,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /** A WebSocket carrying one Sendspin connection, whichever side opened it. */
 interface SendspinTransport {
@@ -38,8 +40,12 @@ class OkHttpTransport(private val http: OkHttpClient, private val url: String) :
     private var socket: WebSocket? = null
 
     override fun start(callback: SendspinTransport.Callback) {
+        Log.d(TAG, "Starting OkHttp WebSocket to $url")
         socket = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) = callback.onOpen()
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.d(TAG, "WebSocket opened to $url")
+                callback.onOpen()
+            }
             override fun onMessage(webSocket: WebSocket, text: String) = callback.onText(text)
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 val received = SendspinConnection.nowUs()
@@ -47,6 +53,7 @@ class OkHttpTransport(private val http: OkHttpClient, private val url: String) :
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                Log.d(TAG, "WebSocket closing: $code $reason")
                 webSocket.close(1000, null)
                 callback.onClosed(failure = false)
             }
@@ -67,6 +74,7 @@ class OkHttpTransport(private val http: OkHttpClient, private val url: String) :
     }
 
     override fun close() {
+        Log.d(TAG, "Closing WebSocket to $url")
         socket?.close(1000, null)
     }
 
@@ -85,10 +93,14 @@ class AcceptedSocketTransport(
 ) : SendspinTransport {
 
     private val output: OutputStream = socket.getOutputStream()
-    private val writeLock = Any()
+    /** All frames go out here: callers include the main thread, where socket writes throw. */
+    private val writer = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sendspin-ws-out").apply { isDaemon = true }
+    }
     @Volatile private var closed = false
 
     override fun start(callback: SendspinTransport.Callback) {
+        Log.d(TAG, "Starting AcceptedSocketTransport for ${socket.remoteSocketAddress}")
         Thread({ readLoop(callback) }, "sendspin-ws-in").apply {
             isDaemon = true
             start()
@@ -119,6 +131,7 @@ class AcceptedSocketTransport(
                 for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
                 when (opcode) {
                     0x8 -> {
+                        Log.d(TAG, "Received close frame from ${socket.remoteSocketAddress}")
                         sendFrame(0x8, ByteArray(0))
                         break
                     }
@@ -152,7 +165,9 @@ class AcceptedSocketTransport(
             }
         } finally {
             closed = true
-            runCatching { socket.close() }
+            // Close after whatever is still queued (the close frame's echo).
+            enqueue { runCatching { socket.close() } }
+            writer.shutdown()
             callback.onClosed(failure)
         }
     }
@@ -172,8 +187,18 @@ class AcceptedSocketTransport(
         }
     }
 
-    private fun sendFrame(opcode: Int, payload: ByteArray): Unit = synchronized(writeLock) {
-        if (socket.isClosed) return@synchronized
+    private fun enqueue(task: () -> Unit) {
+        try {
+            writer.execute(task)
+        } catch (e: RejectedExecutionException) {
+            // Already closed.
+        }
+    }
+
+    private fun sendFrame(opcode: Int, payload: ByteArray) = enqueue { writeFrame(opcode, payload) }
+
+    private fun writeFrame(opcode: Int, payload: ByteArray) {
+        if (socket.isClosed) return
         try {
             val header = ByteArrayOutputStream()
             header.write(0x80 or opcode)
@@ -204,9 +229,11 @@ class AcceptedSocketTransport(
 
     override fun close() {
         if (closed) return
+        Log.d(TAG, "Closing AcceptedSocketTransport for ${socket.remoteSocketAddress}")
         closed = true
         sendFrame(0x8, byteArrayOf(0x03, 0xE8.toByte())) // 1000
-        runCatching { socket.close() }
+        enqueue { runCatching { socket.close() } }
+        writer.shutdown()
     }
 
     companion object {

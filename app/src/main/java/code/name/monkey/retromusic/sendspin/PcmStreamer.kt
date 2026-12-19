@@ -166,6 +166,7 @@ class PcmStreamer(
     fun addTarget(connection: SendspinConnection): Unit = synchronized(lock) {
         if (!connection.playerActive && !connection.visualizerActive) return
         if (targets.any { it.connection === connection }) return
+        Log.d(TAG, "Adding target: ${connection.clientName}")
         targets += Target(connection)
         lock.notifyAll()
     }
@@ -173,17 +174,23 @@ class PcmStreamer(
     /** Removes a player; with no players left, unplayed audio is kept for the next one. */
     fun removeTarget(connection: SendspinConnection): Unit = synchronized(lock) {
         val target = targets.firstOrNull { it.connection === connection } ?: return
+        Log.d(TAG, "Removing target: ${connection.clientName}")
         targets.remove(target)
         if (targets.none { it.streamActive && it.player }) {
+            Log.d(TAG, "No more active players, pausing timeline")
             requeueUnplayed(includeAll = true)
             timelineActive = false
         }
-        if (targets.none { it.player }) layout = null
+        if (targets.none { it.player }) {
+            Log.d(TAG, "No players left, clearing layout")
+            layout = null
+        }
         lock.notifyAll()
     }
 
     fun setPlaying(play: Boolean): Unit = synchronized(lock) {
         if (playing == play) return
+        Log.d(TAG, "setPlaying: $play")
         if (override != null) {
             // The queue is paused under live audio; only remember the state for later.
             playing = play
@@ -193,7 +200,10 @@ class PcmStreamer(
             idlePositionUs = currentPositionLocked()
             requeueUnplayed(includeAll = false)
             for (t in targets) {
-                if (t.streamActive) t.connection.sendStreamEnd()
+                if (t.streamActive) {
+                    Log.d(TAG, "Ending stream for ${t.connection.clientName} (pause)")
+                    t.connection.sendStreamEnd()
+                }
                 t.streamActive = false
                 t.accounted.clear()
                 t.connection.sendGroupUpdate(false)
@@ -208,6 +218,7 @@ class PcmStreamer(
 
     /** Drops everything queued or sent: seek, track jump. [positionUs] is the new position. */
     fun flush(positionUs: Long): Unit = synchronized(lock) {
+        Log.d(TAG, "Flushing streamer at ${positionUs / 1000}ms")
         if (override != null) {
             // Live audio owns the streams; just forget the queue's unplayed audio.
             requeued.clear()
@@ -238,6 +249,7 @@ class PcmStreamer(
         if (t.streamActive && group != null) {
             val f = t.choose(group)
             if (f != null && f != t.format) {
+                Log.d(TAG, "Format change for ${connection.clientName}: $f")
                 // In-place update: the timeline continues; new chunks use the new format.
                 t.apply(f, group)
                 t.connection.sendStreamStart(f, t.encoder?.codecHeader)
@@ -253,6 +265,7 @@ class PcmStreamer(
      */
     fun setOverride(live: PcmSource?, aheadUs: Long): Unit = synchronized(lock) {
         if (override === live) return
+        Log.d(TAG, "setOverride: ${if (live != null) "active" else "inactive"}")
         for (t in targets) {
             if (t.streamActive) t.connection.sendStreamEnd()
             t.streamActive = false
@@ -280,6 +293,7 @@ class PcmStreamer(
         if (!t.streamActive) return
         val config = connection.visualizerConfig?.streamed() ?: return
         if (t.visualizer?.config == config) return
+        Log.d(TAG, "Visualizer config changed for ${connection.clientName}")
         t.visualizer = VisualizerEncoder(config)
         connection.sendVisualizerStreamStart(config)
     }
@@ -288,6 +302,7 @@ class PcmStreamer(
 
     fun release(): Unit = synchronized(lock) {
         if (released) return
+        Log.d(TAG, "Releasing streamer")
         for (t in targets) if (t.streamActive) runCatching { t.connection.sendStreamEnd() }
         targets.clear()
         released = true
@@ -330,6 +345,7 @@ class PcmStreamer(
     private fun requeueUnplayed(includeAll: Boolean) {
         val now = SendspinConnection.nowUs()
         val unplayed = timeline.filter { includeAll || it.timestampUs + it.durationUs > now }
+        if (unplayed.isNotEmpty()) Log.d(TAG, "Requeuing ${unplayed.size} unplayed chunks")
         for (i in unplayed.indices.reversed()) requeued.addFirst(unplayed[i].block)
         timeline.clear()
     }
@@ -352,6 +368,7 @@ class PcmStreamer(
 
     /** Starts the streams for a ready member; late joiners get the queued future data. */
     private fun startTarget(t: Target, group: SendspinFormat, now: Long) {
+        Log.d(TAG, "Starting streams for ${t.connection.clientName}")
         t.connection.sendGroupUpdate(true)
         t.connection.visualizerConfig?.streamed()?.takeIf { t.connection.visualizerActive }?.let { config ->
             t.visualizer = VisualizerEncoder(config)
@@ -370,14 +387,18 @@ class PcmStreamer(
         if (!timelineActive) return
         // Joining a running stream: only audio far enough in the future for this player.
         val earliest = now + t.leadUs
+        var caughtUp = 0
         for (s in timeline) {
             if (s.timestampUs < earliest) continue
             val frames = s.block.data.size / group.pcmFrameBytes
             val payload = t.encode(s.block.data, 0, frames, group) ?: continue
+            if (payload.isEmpty()) continue
             if (t.buffered() + payload.size + 13 > t.connection.bufferCapacity) break
             if (!t.connection.sendAudio(s.timestampUs, payload, 0, payload.size)) break
             t.accounted.addLast(Accounted(s.timestampUs, s.durationUs, payload.size + 13))
+            caughtUp++
         }
+        if (caughtUp > 0) Log.d(TAG, "Sent $caughtUp future chunks to late-joining ${t.connection.clientName}")
     }
 
     /** One scheduling pass. Returns how long to wait before the next. */
@@ -392,6 +413,7 @@ class PcmStreamer(
         var group = layout
         if (group == null) {
             group = ready.firstOrNull { it.player }?.choose(null) ?: SendspinFormat("pcm", 2, 48_000, 16)
+            Log.d(TAG, "Group layout chosen: $group")
             layout = group
             source.setOutputFormat(group)
             live?.setOutputFormat(group)
@@ -400,6 +422,7 @@ class PcmStreamer(
 
         for (t in ready) if (!t.streamActive) startTarget(t, group, now)
         if (!timelineActive) {
+            Log.d(TAG, "Timeline starting")
             timelineActive = true
             nextTimestampUs = now + maxLeadUs()
             timeline.clear()
@@ -415,6 +438,7 @@ class PcmStreamer(
 
         if (nextTimestampUs < now) {
             // Fell behind (stall, slow source): restart the timeline with a fresh lead.
+            Log.w(TAG, "Timeline fell behind by ${(now - nextTimestampUs) / 1000}ms, restarting with fresh lead")
             nextTimestampUs = now + maxLeadUs()
         }
 
@@ -429,6 +453,7 @@ class PcmStreamer(
             if (block === PcmSource.END) {
                 // Everything sent has been heard.
                 if (!endReported && now >= nextTimestampUs) {
+                    Log.d(TAG, "Source ended, timeline caught up")
                     endReported = true
                     events.onEnded()
                 }
@@ -480,7 +505,10 @@ class PcmStreamer(
         if (track == lastTrackReported) return
         val first = lastTrackReported == Int.MIN_VALUE
         lastTrackReported = track
-        if (!first) events.onTrackStarted(track)
+        if (!first) {
+            Log.d(TAG, "New track started on speakers: $track")
+            events.onTrackStarted(track)
+        }
     }
 
     companion object {

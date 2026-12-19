@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -295,6 +296,7 @@ class LibrespotEngine(private val context: Context) {
                 Log.w(TAG, "Error stopping librespot", e)
             }
             librespot = null
+            _isOnline.value = false
             _state.value = SpotifyPlayerState()
             _events.tryEmit(LibrespotEvent.Stopped)
         }
@@ -315,6 +317,12 @@ class LibrespotEngine(private val context: Context) {
     @Volatile
     private var pendingOutputSwitch: CompletableDeferred<Unit>? = null
 
+    /** Output switches restart librespot one at a time. */
+    private val outputSwitchMutex = Mutex()
+
+    /** True while the current track is about to be lost to an output switch. */
+    val isSwitchingOutput: Boolean get() = pendingOutputSwitch != null
+
     /**
      * Switches librespot's audio output between the device speaker (null) and a FIFO at [path]
      * whose read end is already open. Takes effect through a restart of the running instance.
@@ -331,7 +339,13 @@ class LibrespotEngine(private val context: Context) {
         pendingOutputSwitch = gate
         scope.launch(Dispatchers.IO) {
             try {
-                if (isRunning) restart()
+                outputSwitchMutex.withLock {
+                    if (isRunning) {
+                        restart()
+                        // A fresh instance rejects playback calls until it has a session.
+                        withTimeoutOrNull(ONLINE_TIMEOUT_MS) { isOnline.first { it } }
+                    }
+                }
             } finally {
                 if (pendingOutputSwitch === gate) pendingOutputSwitch = null
                 gate.complete(Unit)
@@ -890,6 +904,7 @@ class LibrespotEngine(private val context: Context) {
         private const val OGG_DUMP_DIR = "spotify"
         private const val DEFAULT_DEVICE_NAME = "Retro Music"
         private const val AUTH_TIMEOUT_MS = 120_000L
+        private const val ONLINE_TIMEOUT_MS = 10_000L
         private const val RESTART_BASE_DELAY_MS = 2_000L
         private const val RESTART_MAX_DELAY_MS = 60_000L
     }

@@ -1,5 +1,7 @@
 package code.name.monkey.retromusic.sendspin
 
+import android.util.Log
+
 /**
  * Converts interleaved 16-bit PCM from a source format to the negotiated Sendspin format: channel
  * mapping (mono↔stereo, extra channels dropped) and streaming linear resampling. Output is
@@ -24,6 +26,7 @@ class PcmConverter(private val outRate: Int, private val outChannels: Int) {
     fun convert(input: ShortArray, frames: Int, rate: Int, channels: Int, out: PcmBuffer) {
         if (frames <= 0) return
         if (rate != inRate || channels != inChannels) {
+            Log.d("PcmConverter", "Input format change: ${rate}Hz, ${channels}ch -> ${outRate}Hz, ${outChannels}ch")
             inRate = rate
             inChannels = channels
             step = rate.toDouble() / outRate

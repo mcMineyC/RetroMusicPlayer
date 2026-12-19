@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
@@ -22,6 +23,7 @@ import code.name.monkey.retromusic.repository.ArtistRepository
 import code.name.monkey.retromusic.service.MusicService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /** A Sendspin client as shown in routes and settings. */
 data class SendspinDevice(
@@ -70,10 +73,12 @@ interface SendspinPairingUi {
 /** A running pairing attempt the UI can feed a code into or cancel. */
 class SendspinPairingSession internal constructor(private val connection: SendspinConnection, private val io: CoroutineScope) {
     fun submitCode(code: String) {
+        Log.d("SendspinManager", "Pairing session: submitting code")
         io.launch { connection.submitPairingCode(code) }
     }
 
     fun cancel() {
+        Log.d("SendspinManager", "Pairing session: cancelled by user")
         io.launch { connection.cancelPairing() }
     }
 }
@@ -95,6 +100,8 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     private val main = Handler(Looper.getMainLooper())
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val discovery = SendspinDiscovery(appContext)
+    /** Serial, so handing an incoming client from one group to the next can't reorder. */
+    private val adoption = Executors.newSingleThreadExecutor()
     private var discoveryUsers = 0
     private val artwork = SendspinArtwork(appContext, artists)
 
@@ -136,14 +143,22 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             SENDSPIN_ENABLED -> {
-                _enabled.value = prefs.getBoolean(SENDSPIN_ENABLED, false)
+                val newValue = prefs.getBoolean(SENDSPIN_ENABLED, false)
+                Log.d(TAG, "Sendspin enabled changed: $newValue")
+                _enabled.value = newValue
                 if (!_enabled.value) stopListening()
                 updateDiscovery()
                 updateServerSocket()
                 refreshDevices()
             }
-            SENDSPIN_ACCEPT_INCOMING -> updateServerSocket()
-            SENDSPIN_SERVER_NAME -> io.launch { serverSocket.rename(serverName) }
+            SENDSPIN_ACCEPT_INCOMING -> {
+                Log.d(TAG, "Sendspin accept incoming changed")
+                updateServerSocket()
+            }
+            SENDSPIN_SERVER_NAME -> {
+                Log.d(TAG, "Sendspin server name changed: $serverName")
+                io.launch { serverSocket.rename(serverName) }
+            }
         }
     }
 
@@ -157,13 +172,21 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     /** Music starting again ends listening to a source. */
     private val listeningReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (MusicPlayerRemote.isPlaying) stopListening()
+            if (MusicPlayerRemote.isPlaying) {
+                Log.d(TAG, "Music started playing, stopping source listening")
+                stopListening()
+            }
         }
     }
 
     init {
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
-        io.launch { discovery.endpoints.collect { refreshDevices() } }
+        io.launch {
+            discovery.endpoints.collect {
+                Log.d(TAG, "Discovery endpoints updated: ${it.size} found")
+                refreshDevices()
+            }
+        }
         io.launch { _groups.value = store.speakerGroups() }
         updateServerSocket()
     }
@@ -183,33 +206,47 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     /** Main thread. Pair with [releaseDiscovery]. */
     fun acquireDiscovery() {
         discoveryUsers++
+        Log.d(TAG, "acquireDiscovery: users=$discoveryUsers")
         updateDiscovery()
     }
 
     fun releaseDiscovery() {
         discoveryUsers = (discoveryUsers - 1).coerceAtLeast(0)
+        Log.d(TAG, "releaseDiscovery: users=$discoveryUsers")
         updateDiscovery()
     }
 
     private fun updateDiscovery() {
         main.post {
             val wanted = _enabled.value && (discoveryUsers > 0 || activeGroup != null || listening != null)
-            if (wanted && !discovery.isRunning) discovery.start()
-            if (!wanted && discovery.isRunning) discovery.stop()
+            Log.d(TAG, "updateDiscovery: enabled=${_enabled.value}, users=$discoveryUsers, activeGroup=${activeGroup != null}, listening=${listening != null} -> wanted=$wanted")
+            if (wanted && !discovery.isRunning) {
+                Log.d(TAG, "Starting discovery")
+                discovery.start()
+            }
+            if (!wanted && discovery.isRunning) {
+                Log.d(TAG, "Stopping discovery")
+                discovery.stop()
+            }
         }
     }
 
     private fun updateServerSocket() {
         io.launch {
-            if (_enabled.value && acceptIncoming) serverSocket.start(serverName) else {
+            if (_enabled.value && acceptIncoming) {
+                Log.d(TAG, "Starting server socket as '$serverName'")
+                serverSocket.start(serverName)
+            } else {
+                Log.d(TAG, "Stopping server socket (enabled=${_enabled.value}, acceptIncoming=$acceptIncoming)")
                 serverSocket.stop()
                 incoming.values.toList().forEach { it.connection.close() }
             }
         }
     }
 
-    fun refreshDevices() = io.launch {
+    fun refreshDevices(): Job = io.launch {
         if (!_enabled.value) {
+            Log.d(TAG, "refreshDevices: Sendspin disabled, clearing devices")
             _devices.value = emptyList()
             return@launch
         }
@@ -235,7 +272,10 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
             .map { (id, v) ->
                 device(v.second, v.first, null, id, v.second.startsWith("manual:"), v.second.startsWith(INCOMING_PREFIX))
             }
-        _devices.value = list + offline
+        val allDevices = list + offline
+        Log.d(TAG, "refreshDevices: ${allDevices.size} devices total (${incomingDevices.size} incoming, ${outgoing.size} outgoing, ${offline.size} offline)")
+        allDevices.forEach { Log.d(TAG, "  Device: ${it.name} (${it.key}), status=${it.status}, reachable=${it.isReachable}") }
+        _devices.value = allDevices
     }
 
     private fun statusOf(clientId: String?): SendspinDevice.Status = when {
@@ -248,38 +288,114 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     fun device(key: String): SendspinDevice? = _devices.value.firstOrNull { it.key == key }
 
     fun addManualClient(client: ManualClient) = io.launch {
+        Log.d(TAG, "Adding manual client: ${client.host}:${client.port}")
         store.setManualClients(store.manualClients().filter { it.key != client.key } + client)
         refreshDevices()
     }
 
     fun removeManualClient(key: String) = io.launch {
+        Log.d(TAG, "Removing manual client: $key")
         store.setManualClients(store.manualClients().filter { it.key != key })
         refreshDevices()
     }
 
     fun forget(clientId: String) = io.launch {
+        Log.d(TAG, "Forgetting client: $clientId")
         store.forgetClient(clientId)
         refreshDevices()
     }
 
+    /**
+     * Starts pairing with the device at [key]. For an already connected client (incoming or
+     * members of the playing group) it pairs in place; otherwise it opens a new connection.
+     */
+    fun startPairing(key: String, request: PairingRequest, ui: SendspinPairingUi): SendspinPairingSession? {
+        val device = device(key) ?: return null
+        Log.d(TAG, "Starting pairing with ${device.name} ($key)")
+        val endpoint = device.endpoint
+
+        val listener = object : SendspinPairingListener {
+            override fun onPending(message: String?) {
+                Log.d(TAG, "Pairing with ${device.name}: pending, message=$message")
+                ui.onPending(message)
+            }
+            override fun onCodeNeeded(retry: Boolean, qr: Boolean) {
+                Log.d(TAG, "Pairing with ${device.name}: code needed, retry=$retry, qr=$qr")
+                ui.onCodeNeeded(retry, qr)
+            }
+            override fun onPaired() {
+                Log.d(TAG, "Pairing with ${device.name}: successful")
+                ui.onFinished(true, R.string.sendspin_pair_done)
+            }
+            override fun onFailed(reason: SendspinCloseReason) {
+                Log.w(TAG, "Pairing with ${device.name}: failed, reason=$reason")
+                ui.onFinished(false, failureMessage(reason))
+            }
+        }
+
+        // 1. Existing incoming connection?
+        incoming[key]?.let { client ->
+            Log.d(TAG, "Using existing incoming connection for pairing with ${device.name}")
+            if (client.connection.beginPairing(request, listener)) {
+                return SendspinPairingSession(client.connection, io)
+            }
+        }
+
+        // 2. Existing outgoing connection in the playing group?
+        activeGroup?.links?.get(key)?.connection?.let { connection ->
+            Log.d(TAG, "Using existing group connection for pairing with ${device.name}")
+            if (connection.beginPairing(request, listener)) {
+                return SendspinPairingSession(connection, io)
+            }
+        }
+
+        // 3. New connection just for pairing.
+        if (endpoint == null) {
+            Log.w(TAG, "Cannot start pairing with ${device.name}: no endpoint")
+            return null
+        }
+        Log.d(TAG, "Opening new connection for pairing with ${device.name} at ${endpoint.host}")
+        val connection = SendspinConnection(store, scheduler, endpoint, serverName,
+            initialPairing = request,
+            transport = OkHttpTransport(http, urlFor(endpoint)),
+            incoming = false,
+            listener = object : SendspinConnection.Listener {
+                override fun onPaired(connection: SendspinConnection) {
+                    refreshDevices()
+                }
+                override fun onClosed(connection: SendspinConnection, reason: SendspinCloseReason) {
+                    // Re-discovery might be needed if this was the last activity.
+                    updateDiscovery()
+                }
+            },
+            initialPairingListener = listener)
+        io.launch { connection.start() }
+        return SendspinPairingSession(connection, io)
+    }
+
     fun saveSpeakerGroup(name: String, keys: List<String>, id: String = java.util.UUID.randomUUID().toString()) = io.launch {
+        Log.d(TAG, "Saving speaker group '$name' with ${keys.size} members")
         val groups = store.speakerGroups().filter { it.id != id } + SpeakerGroup(id, name, keys.distinct())
         store.setSpeakerGroups(groups)
         _groups.value = groups
     }
 
     fun deleteSpeakerGroup(id: String) = io.launch {
+        Log.d(TAG, "Deleting speaker group: $id")
         val groups = store.speakerGroups().filter { it.id != id }
         store.setSpeakerGroups(groups)
         _groups.value = groups
     }
 
     private fun onIncoming(socket: Socket, transport: AcceptedSocketTransport) {
+        Log.d(TAG, "Incoming connection from ${socket.remoteSocketAddress}")
         val client = IncomingClient(socket, transport, store, scheduler, serverName) { c ->
+            Log.d(TAG, "Incoming client hello done: ${c.key} (${c.connection.clientName})")
             incoming[c.key] = c
             refreshDevices()
         }
         client.onClosedHandler = {
+            Log.d(TAG, "Incoming connection closed: ${client.key}")
             if (incoming[client.key] === client) {
                 incoming.remove(client.key)
                 refreshDevices()
@@ -289,7 +405,14 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     }
 
     fun setSourceApproved(clientId: String, approved: Boolean) = io.launch {
+        Log.d(TAG, "Setting source approval for $clientId to $approved")
         store.setSourceApproved(clientId, approved)
+        refreshDevices()
+    }
+
+    fun setApproved(clientId: String, approved: Boolean) = io.launch {
+        Log.d(TAG, "Setting approval for $clientId to $approved")
+        store.setApproved(clientId, approved)
         refreshDevices()
     }
 
@@ -303,6 +426,9 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         SendspinCloseReason.NETWORK -> R.string.sendspin_error_connection
         SendspinCloseReason.HANDSHAKE_FAILED -> R.string.sendspin_error_unsupported
         SendspinCloseReason.PAIRING_FAILED -> R.string.sendspin_pair_failed
+        SendspinCloseReason.PAIRING_REQUIRED -> R.string.sendspin_error_pairing_required
+        SendspinCloseReason.CREDENTIAL_MISMATCH -> R.string.sendspin_error_credential_mismatch
+        SendspinCloseReason.ANOTHER_SERVER -> R.string.sendspin_error_another_server
         else -> R.string.sendspin_error_unsupported
     }
 
@@ -310,15 +436,24 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     // Playback group and control
     // -------------------------------------------------------------------------------------
 
+    fun groupVolume(): Int? = active.value.values.mapNotNull { it?.volume }.firstOrNull()
+
+    fun setVolume(key: String, volume: Int) {
+        activeGroup?.links?.get(key)?.connection?.sendVolume(volume)
+    }
+
     fun setGroupVolume(volume: Int) {
+        Log.d(TAG, "Setting group volume to $volume")
         activeGroup?.connections()?.forEach { it.sendVolume(volume) }
     }
 
     fun setGroupMute(mute: Boolean) {
+        Log.d(TAG, "Setting group mute to $mute")
         activeGroup?.connections()?.forEach { it.sendMute(mute) }
     }
 
     fun openGroup(keys: List<String>, streamer: PcmStreamer, onMetadataWanted: () -> Unit): SendspinGroup {
+        Log.d(TAG, "Opening playback group with ${keys.size} members")
         stopGroup()
         val g = SendspinGroup(streamer, onMetadataWanted)
         activeGroup = g
@@ -329,6 +464,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
     fun stopGroup() {
         val g = activeGroup ?: return
+        Log.d(TAG, "Stopping playback group")
         activeGroup = null
         updateDiscovery()
         g.close()
@@ -336,6 +472,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
     internal fun runControllerCommand(group: SendspinGroup, c: JSONObject) {
         val command = c.optString("command")
+        Log.d(TAG, "Running controller command: $command")
         when (command) {
             "play" -> MusicPlayerRemote.resumePlaying()
             "pause" -> MusicPlayerRemote.pauseSong()
@@ -388,7 +525,11 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         )
     }
 
-    private fun urlFor(endpoint: SendspinEndpoint) = "http://${endpoint.host}:${endpoint.port}${endpoint.path}"
+    private fun urlFor(endpoint: SendspinEndpoint): String {
+        // IPv6 literals need brackets, or OkHttp rejects the URL.
+        val host = endpoint.host.let { if (':' in it && !it.startsWith("[")) "[$it]" else it }
+        return "http://$host:${endpoint.port}${endpoint.path}"
+    }
 
     fun sendMetadata(m: SendspinMetadata) {
         activeGroup?.onMetadata(m)
@@ -417,6 +558,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
         fun setMembers(keys: List<String>) {
             if (closed) return
+            Log.d(TAG, "Group: setting members to $keys")
             (links.keys - keys.toSet()).forEach { links.remove(it)?.close() }
             keys.filter { !links.containsKey(it) }.forEach { key ->
                 SendspinLink(key, this).also {
@@ -432,6 +574,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         }
 
         internal fun onMemberReady(connection: SendspinConnection) {
+            Log.d(TAG, "Group member ready: ${connection.clientName}")
             streamer.addTarget(connection)
             publishActive()
             refreshDevices()
@@ -446,11 +589,13 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         }
 
         internal fun onMemberFailed(link: SendspinLink, reason: SendspinCloseReason) {
+            Log.w(TAG, "Group member failed: ${link.name}, reason=$reason")
             if (links[link.key] === link) links.remove(link.key)
             publishActive()
             toast(appContext.getString(failureMessage(reason), link.name))
             main.post {
                 if (activeGroup === this && links.isEmpty()) {
+                    Log.d(TAG, "All group members failed, switching back to default route")
                     // Nothing left to play on; MediaRouteController switches back to this device.
                     MediaRouter.getInstance(appContext).defaultRoute.select()
                 }
@@ -480,6 +625,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
             colors = null
             io.launch {
                 val members = connections()
+                Log.d(TAG, "Group: showing artwork for $source on ${members.size} members")
                 for (c in members) {
                     if (artworkSource !== source) return@launch
                     if (c.artworkStreamActive) sendArtwork(c, c.artworkChannels.indices.toList(), source)
@@ -532,6 +678,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         fun close() {
             if (closed) return
             closed = true
+            Log.d(TAG, "Group: closing")
             links.values.toList().forEach { it.close() }
             links.clear()
             main.post {
@@ -569,16 +716,19 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
         internal fun connect() {
             if (closed) return
+            Log.d(TAG, "Link to $key: connecting (attempt ${attempts + 1})")
             incoming[key]?.let { client ->
+                Log.d(TAG, "Link to $key: adopting incoming connection")
                 adopted = client
                 connection = client.connection
                 client.target = listener
-                io.launch { client.connection.activate() }
+                adoption.execute { client.connection.activate() }
                 return
             }
             val endpoint = device(key)?.endpoint
             if (endpoint == null || key.startsWith(INCOMING_PREFIX)) {
                 // Not resolved (yet), or an incoming client that hasn't reconnected: wait a bit.
+                Log.d(TAG, "Link to $key: endpoint not available, retrying later")
                 retry(SendspinCloseReason.NETWORK)
                 return
             }
@@ -591,6 +741,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         private val listener = object : SendspinConnection.Listener {
             override fun onReady(connection: SendspinConnection) {
                 if (closed || this@SendspinLink.connection !== connection) return
+                Log.d(TAG, "Link to $name: ready")
                 attempts = 0
                 group.onMemberReady(connection)
                 // A speaker in the group can also be the input being listened to.
@@ -606,6 +757,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
             override fun onAvailabilityChanged(connection: SendspinConnection, available: Boolean) {
                 if (this@SendspinLink.connection !== connection || available) return
+                Log.w(TAG, "Link to $name: became unavailable")
                 // Taken over by something else. Alone, that stops playback; in a group, the
                 // speaker leaves for a solo group (stopped). Never resume on our own.
                 if (group.links.size == 1) main.post { MusicPlayerRemote.pauseSong() }
@@ -647,6 +799,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
             override fun onClosed(connection: SendspinConnection, reason: SendspinCloseReason) {
                 if (closed || this@SendspinLink.connection !== connection) return
+                Log.d(TAG, "Link to $name: closed, reason=$reason")
                 group.streamer.removeTarget(connection)
                 this@SendspinLink.connection = null
                 listening?.takeIf { it.connection === connection }?.onLost()
@@ -669,17 +822,20 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         private fun retry(reason: SendspinCloseReason) {
             if (closed) return
             if (++attempts > MAX_ATTEMPTS) {
+                Log.w(TAG, "Link to $key: max retry attempts reached")
                 closed = true
                 group.onMemberFailed(this, reason)
                 return
             }
             val delayMs = (RETRY_BASE_MS shl (attempts - 1).coerceAtMost(4)).coerceAtMost(RETRY_MAX_MS)
+            Log.d(TAG, "Link to $key: retrying in ${delayMs}ms")
             scheduler.schedule({ connect() }, delayMs, TimeUnit.MILLISECONDS)
         }
 
         fun close() {
             val wasClosed = closed
             closed = true
+            Log.d(TAG, "Link to $name: closing")
             val c = connection
             connection = null
             c?.let { group.streamer.removeTarget(it) }
@@ -687,7 +843,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
             if (client != null) {
                 // Hand the client back idle; we can't reconnect to it later.
                 client.target = null
-                io.launch { c?.deactivate() }
+                adoption.execute { c?.deactivate() }
             } else if (!wasClosed) {
                 c?.close()
             }
@@ -753,13 +909,16 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
      * stops listening. Unpaired clients need [setSourceApproved] first.
      */
     fun startListening(key: String) {
+        Log.d(TAG, "Start listening to source: $key")
         stopListening()
         val device = device(key) ?: run {
+            Log.w(TAG, "Cannot start listening: device $key offline")
             toast(appContext.getString(R.string.sendspin_device_offline))
             return
         }
         val id = device.clientId
         if (id == null || (!store.isPaired(id) && !store.isSourceApproved(id))) {
+            Log.w(TAG, "Cannot start listening: source $key not allowed")
             toast(appContext.getString(R.string.sendspin_source_not_allowed, device.name))
             return
         }
@@ -777,6 +936,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
     fun stopListening() {
         val session = listening ?: return
+        Log.d(TAG, "Stop listening to source")
         listening = null
         _listeningTo.value = null
         updateDiscovery()
@@ -808,12 +968,17 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         }
 
         fun open() {
+            Log.d(TAG, "Listening to $name: opening connection")
             // Already a member of the playing group: use that connection.
             activeGroup?.links?.get(key)?.connection?.let { c ->
-                if (c.isStreamable) attach(c)
+                if (c.isStreamable) {
+                    Log.d(TAG, "Listening to $name: using existing group connection")
+                    attach(c)
+                }
                 return
             }
             incoming[key]?.let { client ->
+                Log.d(TAG, "Listening to $name: adopting incoming connection")
                 adopted = client
                 client.target = listener
                 connection = client.connection
@@ -822,6 +987,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
                 return
             }
             val endpoint = device(key)?.endpoint ?: return fail(R.string.sendspin_device_offline)
+            Log.d(TAG, "Listening to $name: opening new connection to ${endpoint.host}")
             val c = SendspinConnection(store, scheduler, endpoint, serverName, null,
                 OkHttpTransport(http, urlFor(endpoint)), incoming = false, listener = listener)
             // Only the input: listening must not take the device over as a speaker.
@@ -833,6 +999,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
         fun attach(c: SendspinConnection) {
             if (closed) return
+            Log.d(TAG, "Listening to $name: attached to connection")
             connection = c
             if (!c.sourceActive) return fail(R.string.sendspin_source_not_allowed)
             c.startSource()
@@ -840,17 +1007,20 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
         }
 
         fun onSignal(present: Boolean) {
+            Log.d(TAG, "Listening to $name: signal present=$present")
             // A new signal after the input ended: ask again (each start opens one stream).
             if (present && !closed) connection?.startSource()
         }
 
         fun onStream(format: SourceFormat?) {
+            Log.d(TAG, "Listening to $name: stream format=$format")
             synchronized(this) {
                 releaseOutput()
                 if (format == null || closed) return
                 input = try {
                     SourceInput(format)
                 } catch (e: Exception) {
+                    Log.e(TAG, "Listening to $name: failed to create SourceInput", e)
                     toast(appContext.getString(R.string.sendspin_source_failed, name))
                     return
                 }
@@ -867,6 +1037,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
             val src = input ?: return
             val streamer = activeGroup?.streamer
             if (streamer != null) {
+                Log.d(TAG, "Listening to $name: routing to group speakers")
                 local?.stop()
                 local = null
                 if (onSpeakers !== streamer) {
@@ -875,6 +1046,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
                     streamer.setOverride(src, LIVE_AHEAD_US)
                 }
             } else {
+                Log.d(TAG, "Listening to $name: routing to local phone speakers")
                 onSpeakers = null
                 if (local == null) local = LocalSourcePlayer(src).also { it.start() }
             }
@@ -891,17 +1063,20 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
 
         fun onLost() {
             if (closed) return
+            Log.w(TAG, "Listening to $name: source lost")
             toast(appContext.getString(R.string.sendspin_source_lost, name))
             stopListening()
         }
 
         private fun fail(@StringRes message: Int) {
+            Log.w(TAG, "Listening to $name: failed")
             toast(appContext.getString(message, name))
             stopListening()
         }
 
         fun close() {
             closed = true
+            Log.d(TAG, "Listening to $name: closing session")
             synchronized(this) { releaseOutput() }
             activeGroup?.setLiveMetadata(null)
             val c = connection
@@ -919,6 +1094,7 @@ class SendspinManager(context: Context, val store: SendspinStore, artists: Artis
     }
 
     private companion object {
+        private const val TAG = "SendspinManager"
         const val INCOMING_PREFIX = "incoming:"
         const val MAX_ATTEMPTS = 6
         const val RETRY_BASE_MS = 1_000L

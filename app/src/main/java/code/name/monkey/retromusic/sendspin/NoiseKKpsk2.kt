@@ -1,6 +1,7 @@
 package code.name.monkey.retromusic.sendspin
 
 import android.util.Base64
+import android.util.Log
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.KeyParameter
@@ -222,6 +223,7 @@ class NoiseInitiator(
 
     /** Builds Noise message 1 carrying [payload] (encrypted without the PSK). */
     fun writeMessage1(payload: ByteArray): ByteArray {
+        Log.d("NoiseInitiator", "Writing Noise message 1")
         state.mixHash(ephemeral.publicKey)
         state.mixKey(ephemeral.publicKey)
         state.mixKey(ephemeral.dh(remoteStatic)) // es
@@ -235,7 +237,10 @@ class NoiseInitiator(
      * state is left untouched on failure, so the caller can retry with the Sentinel PSK.
      */
     fun readMessage2(message: ByteArray, psk: ByteArray): Result? {
-        if (message.size < X25519.POINT_SIZE + 16) return null
+        if (message.size < X25519.POINT_SIZE + 16) {
+            Log.w("NoiseInitiator", "Noise message 2 too short: ${message.size}")
+            return null
+        }
         val s = state.copy()
         val remoteEphemeral = message.copyOfRange(0, X25519.POINT_SIZE)
         return try {
@@ -247,8 +252,10 @@ class NoiseInitiator(
             val payload = s.decryptAndHash(message.copyOfRange(X25519.POINT_SIZE, message.size))
             val (send, receive) = s.split()
             handshakeHash = s.h
+            Log.d("NoiseInitiator", "Noise message 2 processed successfully")
             Result(payload, send, receive, s.h)
         } catch (e: GeneralSecurityException) {
+            Log.w("NoiseInitiator", "Noise message 2 decryption/authentication failed")
             null
         }
     }

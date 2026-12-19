@@ -3,6 +3,7 @@ package code.name.monkey.retromusic.sendspin
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.util.Log
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -17,7 +18,13 @@ class SendspinServerSocket(
     context: Context,
     private val onAccepted: (socket: Socket, transport: AcceptedSocketTransport) -> Unit,
 ) {
-    private val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val attributionContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.createAttributionContext("sendspin")
+    } else {
+        context
+    }
+
+    private val nsd = attributionContext.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var server: ServerSocket? = null
     private var registration: NsdManager.RegistrationListener? = null
 
@@ -27,13 +34,16 @@ class SendspinServerSocket(
     @Synchronized
     fun start(name: String) {
         if (server != null) return
+        Log.d(TAG, "Starting server socket: name=$name")
         val socket = try {
             ServerSocket().apply {
                 reuseAddress = true
                 try {
                     bind(InetSocketAddress(DEFAULT_PORT))
+                    Log.d(TAG, "Bound to default port $DEFAULT_PORT")
                 } catch (e: Exception) {
                     bind(InetSocketAddress(0))
+                    Log.d(TAG, "Default port taken, bound to random port $localPort")
                 }
             }
         } catch (e: Exception) {
@@ -50,6 +60,7 @@ class SendspinServerSocket(
 
     @Synchronized
     fun stop() {
+        Log.d(TAG, "Stopping server socket")
         registration?.let { runCatching { nsd.unregisterService(it) } }
         registration = null
         server?.let { runCatching { it.close() } }
@@ -60,12 +71,14 @@ class SendspinServerSocket(
     @Synchronized
     fun rename(name: String) {
         val socket = server ?: return
+        Log.d(TAG, "Renaming server socket to $name")
         registration?.let { runCatching { nsd.unregisterService(it) } }
         registration = null
         advertise(name, socket.localPort)
     }
 
     private fun advertise(name: String, port: Int) {
+        Log.d(TAG, "Advertising server via mDNS: name=$name, port=$port")
         val info = NsdServiceInfo().apply {
             serviceName = name.take(63)
             serviceType = SERVICE_TYPE
@@ -74,11 +87,15 @@ class SendspinServerSocket(
             setAttribute("name", name.take(64))
         }
         val listener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                Log.d(TAG, "mDNS service registered: ${serviceInfo.serviceName}")
+            }
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Log.w(TAG, "mDNS registration failed: $errorCode")
             }
-            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                Log.d(TAG, "mDNS service unregistered: ${serviceInfo.serviceName}")
+            }
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
         }
         registration = listener
@@ -93,10 +110,16 @@ class SendspinServerSocket(
             } catch (e: Exception) {
                 break
             }
+            Log.d(TAG, "Accepted raw socket from ${client.remoteSocketAddress}")
             Thread({
                 try {
                     val transport = AcceptedSocketTransport.upgrade(client, SendspinStore.DEFAULT_PATH)
-                    if (transport != null) onAccepted(client, transport)
+                    if (transport != null) {
+                        Log.d(TAG, "WebSocket upgrade successful for ${client.remoteSocketAddress}")
+                        onAccepted(client, transport)
+                    } else {
+                        Log.w(TAG, "WebSocket upgrade failed (wrong path?) for ${client.remoteSocketAddress}")
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "Upgrade failed: ${e.message}")
                     runCatching { client.close() }

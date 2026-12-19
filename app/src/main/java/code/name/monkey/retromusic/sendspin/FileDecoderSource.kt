@@ -53,6 +53,7 @@ class FileDecoderSource(private val context: Context) : PcmSource {
 
     /** Opens [uri] as the current track, positioned at the start. Returns false on failure. */
     fun open(uri: Uri): Boolean = synchronized(lock) {
+        Log.d(TAG, "Opening URI: $uri")
         decoder?.release()
         decoder = null
         out.clear()
@@ -66,11 +67,15 @@ class FileDecoderSource(private val context: Context) : PcmSource {
         true
     }
 
-    fun setNext(uri: Uri?): Unit = synchronized(lock) { nextUri = uri }
+    fun setNext(uri: Uri?): Unit = synchronized(lock) {
+        Log.d(TAG, "Setting next URI: $uri")
+        nextUri = uri
+    }
 
     fun seekTo(positionMs: Int): Unit = synchronized(lock) {
         val d = decoder ?: return
         val us = positionMs * 1000L
+        Log.d(TAG, "Seeking to ${positionMs}ms")
         d.extractor.seekTo(us, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         runCatching { d.codec.flush() }
         d.inputDone = false
@@ -82,12 +87,14 @@ class FileDecoderSource(private val context: Context) : PcmSource {
     }
 
     fun release(): Unit = synchronized(lock) {
+        Log.d(TAG, "Releasing FileDecoderSource")
         decoder?.release()
         decoder = null
     }
 
     override fun setOutputFormat(format: SendspinFormat): Unit = synchronized(lock) {
         if (this.format == format) return
+        Log.d(TAG, "Setting output format: $format")
         this.format = format
         converter = PcmConverter(format.sampleRate, format.channels)
         out.clear()
@@ -117,6 +124,7 @@ class FileDecoderSource(private val context: Context) : PcmSource {
 
     private fun advanceToNext(): Boolean {
         val uri = nextUri ?: return false
+        Log.d(TAG, "Advancing to next URI: $uri")
         nextUri = null
         decoder?.release()
         decoder = null
@@ -144,6 +152,7 @@ class FileDecoderSource(private val context: Context) : PcmSource {
             codec.configure(trackFormat, null, null, 0)
             codec.start()
             val duration = if (trackFormat.containsKey(MediaFormat.KEY_DURATION)) trackFormat.getLong(MediaFormat.KEY_DURATION) else 0L
+            Log.d(TAG, "Created decoder for $mime, duration=${duration / 1000}ms")
             Decoder(extractor, codec, duration).apply {
                 sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 channels = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -182,6 +191,7 @@ class FileDecoderSource(private val context: Context) : PcmSource {
                 } else {
                     AudioFormat.ENCODING_PCM_16BIT
                 }
+                Log.d(TAG, "Decoder output format changed: ${d.sampleRate}Hz, ${d.channels}ch")
             }
             outIndex >= 0 -> {
                 val buffer = d.codec.getOutputBuffer(outIndex)

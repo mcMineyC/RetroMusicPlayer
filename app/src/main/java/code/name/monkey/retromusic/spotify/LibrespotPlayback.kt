@@ -8,7 +8,10 @@ import code.name.monkey.retromusic.service.playback.Playback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [Playback] backed by go-librespot. Audio is produced inside Go (oto), so there is no Android
@@ -39,12 +42,17 @@ class LibrespotPlayback(
             completion(false)
             return
         }
-        if (engine.state.value.track?.uri == song.data) {
+        // During an output switch the loaded track is about to be dropped, so load it again.
+        if (!engine.isSwitchingOutput && engine.state.value.track?.uri == song.data) {
             completion(true)
             return
         }
         scope.launch {
-            completion(engine.playUri(song.data, null, paused = true))
+            val ok = engine.playUri(song.data, null, paused = true)
+            // The caller seeks and plays next, which needs the track to be reported.
+            if (ok) withTimeoutOrNull(LOAD_TIMEOUT_MS) { engine.state.first { it.track?.uri == song.data } }
+            // Callers touch animators and players, so answer on the main thread.
+            withContext(Dispatchers.Main) { completion(ok) }
         }
     }
 
@@ -94,4 +102,8 @@ class LibrespotPlayback(
     override fun setCrossFadeDuration(duration: Int) {}
 
     override fun setPlaybackSpeedPitch(speed: Float, pitch: Float) {}
+
+    private companion object {
+        const val LOAD_TIMEOUT_MS = 8_000L
+    }
 }
